@@ -7,7 +7,7 @@
 ## 一、下载 macOS & Windows 版本
 
 - **macOS 2.0.49** · [下载 macOS 安装包（DMG）](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.49/A-Console-2.0.49-macOS.dmg)
-- **Windows 0.1.5 测试版** · [下载 Windows x64 安装包（EXE）](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.5/A-Console-0.1.5-Windows-x64.exe)
+- **Windows 0.1.6 测试版（内置 Apple 设备）** · [下载 Windows x64 安装包（EXE）](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe)
 
 macOS 版适用于 Apple 芯片 Mac、macOS 14 或以上，并需要一台运行 iOS 17 或以上的 iPhone。项目现名为 A Console，历史安装包使用 NoReal Console 或 UnReal Console 名称。
 
@@ -57,11 +57,11 @@ Windows 版面向 Windows 11 x64 和 iOS 17.4 或以上。[查看 Windows 安装
 
 ## 四、Windows 从安装到回放
 
-Windows 版为测试版，目标环境为 **Windows 11 x64** 和 **iOS 17.4 或以上**，通过 USB 连接。Windows 构建和自动化测试已通过，Windows 与 iPhone 的完整真机流程仍待验收。
+Windows 版为测试版，目标环境为 **Windows 11 x64** 和 **iOS 17.4 或以上**，通过 USB 连接。Windows 构建、28 项自动化测试、EXE 安装启动和内置 Apple 设备的安装验证已通过。Apple 设备的首次安装与重复安装在出站阻断规则下通过；Windows 与 iPhone 的完整真机流程仍待验收。
 
 ### 1. 安装控制台和 USB 组件
 
-1. 新版 Windows EXE（0.1.6）内置「Apple 设备（Apple Devices）」正式安装包及依赖。安装向导默认勾选 **Install bundled Apple Devices (offline)**，无需联网或 WinGet；已安装且正常的 Apple 设备会跳过。
+1. [下载 A Console 0.1.6 Windows x64 安装包](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe)。此版内置「Apple 设备（Apple Devices）」正式安装包及依赖。安装向导默认勾选 **Install bundled Apple Devices (offline)**，无需联网或 WinGet；已安装且正常的 Apple 设备会跳过。
 2. 如曾跳过 Apple 设备，请重新运行 EXE 并勾选该选项。安装失败可在向导中重试。静默部署时，请先为目标用户运行安装目录内的 `install-apple-devices.ps1`，或在安装 A Console 后运行它。
 3. 安装包内置 Python、设备桥接依赖和便携版 uv。安装器仅在 PATH 中找不到 uv 时将其放入 A Console 自己的工具目录。
 4. 旧版 [0.1.5 EXE](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.5/A-Console-0.1.5-Windows-x64.exe) 未内置 Apple 设备；使用旧版时请另行从 Microsoft Store 安装 Apple 设备。
