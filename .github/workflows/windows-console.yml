@@ -34,13 +34,6 @@ jobs:
           if (-not $installer) { throw "Installer missing" }
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($installer.Name)" | Set-Content -Encoding ascii "$($installer.FullName).sha256"
-      - name: Verify bundled Apple Devices install and repeat install
-        shell: powershell
-        run: |
-          & ./windows/install-apple-devices.ps1 -PackageDirectory ./windows/dist/apple-devices
-          if ($LASTEXITCODE -ne 0) { throw "Offline Apple Devices installation failed" }
-          & ./windows/install-apple-devices.ps1 -PackageDirectory ./windows/dist/apple-devices
-          if ($LASTEXITCODE -ne 0) { throw "Apple Devices repeat installation failed" }
       - name: Verify installed app starts
         working-directory: windows
         run: |
@@ -114,6 +107,31 @@ jobs:
           New-Item -Path 'HKCU:\Software\UnReal\Console' -Force | Out-Null
           New-ItemProperty -Path 'HKCU:\Software\UnReal\Console' -Name onboardingSeen -Value 'true' -PropertyType String -Force | Out-Null
           Test-AppWindow 'A Console'
+      - name: Verify extracted Apple Devices install and repeat install
+        shell: powershell
+        run: |
+          $appDir = Join-Path $env:RUNNER_TEMP AConsoleSmoke
+          $script = Join-Path $appDir 'install-apple-devices.ps1'
+          $payload = Join-Path $appDir 'apple-devices'
+          if (Get-AppxPackage -Name AppleInc.AppleDevices) { throw 'Expected a clean runner without Apple Devices' }
+          $manifest = Get-Content (Join-Path $payload 'packages.json') -Raw | ConvertFrom-Json
+          $main = $manifest.Packages | Where-Object Name -eq AppleInc.AppleDevices
+          $packagePath = Join-Path $payload $main.File
+          $originalHash = $main.SHA256
+          try {
+            $main.SHA256 = '0' * 64
+            $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $payload 'packages.json') -Encoding UTF8
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $script
+            if ($LASTEXITCODE -eq 0) { throw 'Corrupt payload was accepted' }
+            if (Get-AppxPackage -Name AppleInc.AppleDevices) { throw 'Corrupt payload was installed' }
+          } finally {
+            $main.SHA256 = $originalHash
+            $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $payload 'packages.json') -Encoding UTF8
+          }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled Apple Devices installation failed' }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script
+          if ($LASTEXITCODE -ne 0) { throw 'Apple Devices repeat installation failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: a-console-windows-x64

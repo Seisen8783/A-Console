@@ -84,7 +84,7 @@ begin
     while not InstallAppleDevices do
     begin
       if MsgBox('A Console is installed. Apple Devices could not be installed.' + #13#10 +
-        'Check Windows app installation policies and the installation log, then retry.' + #13#10 +
+        'Check Windows app policies and %LOCALAPPDATA%\A Console\apple-devices-setup.log.' + #13#10 +
         'Choose Retry to try again or Cancel to finish without Apple Devices.',
         mbInformation, MB_RETRYCANCEL) <> IDRETRY then
         Break;

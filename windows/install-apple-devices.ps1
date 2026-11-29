@@ -1,6 +1,9 @@
 param([string]$PackageDirectory = (Join-Path $PSScriptRoot 'apple-devices'))
 $ErrorActionPreference = 'Stop'
 try {
+    $logDirectory = Join-Path $env:LOCALAPPDATA 'A Console'
+    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+    Start-Transcript -Path (Join-Path $logDirectory 'apple-devices-setup.log') -Append | Out-Null
     $existing = Get-AppxPackage -Name AppleInc.AppleDevices
     if ($existing -and $existing.Status -eq 'Ok') {
         Write-Output "Apple Devices is already installed: $($existing.Version)"
@@ -34,4 +37,6 @@ try {
 } catch {
     Write-Error -ErrorRecord $_ -ErrorAction Continue
     exit 1
+} finally {
+    Stop-Transcript -ErrorAction SilentlyContinue | Out-Null
 }
