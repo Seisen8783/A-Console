@@ -128,10 +128,22 @@ jobs:
             $main.SHA256 = $originalHash
             $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $payload 'packages.json') -Encoding UTF8
           }
-          & powershell -NoProfile -ExecutionPolicy Bypass -File $script
-          if ($LASTEXITCODE -ne 0) { throw 'Bundled Apple Devices installation failed' }
-          & powershell -NoProfile -ExecutionPolicy Bypass -File $script
-          if ($LASTEXITCODE -ne 0) { throw 'Apple Devices repeat installation failed' }
+          $ruleName = 'AConsoleOfflineInstall-' + [guid]::NewGuid().ToString()
+          try {
+            # The runner regains network access in finally, including on timeout.
+            New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Direction Outbound -Action Block -Profile Any | Out-Null
+            $install = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"" -PassThru
+            if (-not $install.WaitForExit(120000)) {
+              Stop-Process -Id $install.Id -Force
+              throw 'Offline Apple Devices installation timed out'
+            }
+            if ($install.ExitCode -ne 0) { throw 'Offline Apple Devices installation failed' }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $script
+            if ($LASTEXITCODE -ne 0) { throw 'Apple Devices repeat installation failed' }
+          } finally {
+            Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
+            Get-Content (Join-Path $env:LOCALAPPDATA 'A Console\apple-devices-setup.log') -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: a-console-windows-x64
