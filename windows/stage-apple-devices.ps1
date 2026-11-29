@@ -9,6 +9,12 @@ New-Item -ItemType Directory -Path $destination -Force | Out-Null
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $packages = @(Get-ChildItem $destination -Recurse -File | Where-Object { $_.Extension -in '.msix', '.appx', '.msixbundle', '.appxbundle' })
+$signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $signTool) { throw 'Windows SDK signtool is required to verify Store packages' }
+foreach ($package in $packages) {
+    & $signTool.FullName verify /pa /all $package.FullName
+    if ($LASTEXITCODE -ne 0) { throw "Store signature verification failed: $($package.Name)" }
+}
 $records = @($packages | ForEach-Object {
     $zip = [IO.Compression.ZipFile]::OpenRead($_.FullName)
     try {

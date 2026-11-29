@@ -30,6 +30,6 @@ GitHub Actions 的 **Windows console** 工作流运行轨迹和桥接测试、�
 
 ### 内置 Apple 设备的构建流程
 
-`stage-apple-devices.ps1` 通过 Microsoft Store 公开目录和 Windows Update FE3 下载服务，下载产品 `9NP83LWLPZ9K` 的 x64 正式包和依赖，读取包标识并记录 SHA-256。仅构建机需要联网。Inno Setup 编译时必须存在完整的 `dist/apple-devices`，缺少载荷会使构建失败。安装脚本校验文件后用 `Add-AppxPackage -DependencyPath` 为当前用户安装，Windows 检查原始微软商店签名，不更改证书信任或旁加载策略。
+`stage-apple-devices.ps1` 通过 Microsoft Store 公开目录和 Windows Update FE3 下载服务，下载产品 `9NP83LWLPZ9K` 的 x64 正式包和依赖，读取包标识并记录 SHA-256。仅构建机需要联网，并需要 Windows SDK 的 signtool 对每个原始包验签。Inno Setup 编译时必须存在完整的 `dist/apple-devices`，缺少载荷会使构建失败。安装脚本校验文件后用 `Add-AppxPackage -DependencyPath` 为当前用户安装，Windows 检查原始微软商店签名，不更改证书信任或旁加载策略。
 
 参考：[Add-AppxPackage](https://learn.microsoft.com/en-us/powershell/module/appx/add-appxpackage)。首次准备 iPhone 开发者镜像仍可能需要联网。

@@ -460,6 +460,7 @@ function Invoke-AppDownload {
                 $downloads += [pscustomobject]@{
                     Name     = $name
                     Url      = $urls[$digest]
+                    Digest   = $digest
                     Size     = $entry.Size
                     Identity = $ident
                 }
@@ -540,10 +541,13 @@ function Invoke-AppDownload {
             try {
                 $uri = [uri]$d.Url
                 if ($uri.Host -notmatch '(^|\.)delivery\.mp\.microsoft\.com$|(^|\.)windowsupdate\.com$') { throw 'Unexpected download host' }
-                $secure = [UriBuilder]::new($uri)
-                $secure.Scheme = 'https'
-                $secure.Port = 443
-                Invoke-WebRequest -Uri $secure.Uri -OutFile $out -UseBasicParsing -TimeoutSec 300
+                # Microsoft delivery may return HTTP CDN URLs. Bind downloaded bytes
+                # to the digest obtained over the HTTPS metadata service.
+                Invoke-WebRequest -Uri $uri -OutFile $out -UseBasicParsing -TimeoutSec 300
+                $expected = [Convert]::FromBase64String($d.Digest)
+                $algorithm = switch ($expected.Length) { 20 { 'SHA1' }; 32 { 'SHA256' }; default { throw 'Unsupported delivery digest' } }
+                $expectedHex = [BitConverter]::ToString($expected).Replace('-', '')
+                if ((Get-FileHash -LiteralPath $out -Algorithm $algorithm).Hash -ne $expectedHex) { throw 'Microsoft delivery digest mismatch' }
                 $downloadSuccess = $true
                 break
             } catch {
