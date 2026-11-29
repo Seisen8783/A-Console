@@ -86,6 +86,8 @@ class Console(QWidget):
         self.paused = False
         self.closing = False
         self.device = None
+        self.restore_device = None
+        self.previous_pending = ""
         self.detached = False
         self.last_index = 0
         self.eta = QLabel()
@@ -114,6 +116,7 @@ class Console(QWidget):
         self.pace.setSuffix(" 秒/公里")
         self.laps = QSpinBox()
         self.laps.setRange(1, 99)
+        self.laps.setToolTip("关闭单圈中线时，每圈表示完整原始轨迹回放一次；目标距离大于 0 时按公里数回放。")
         self.km = QDoubleSpinBox()
         self.km.setRange(0, 1000)
         self.km.setDecimals(3)
@@ -170,10 +173,11 @@ class Console(QWidget):
         busy = self.bridge.state() != QProcess.ProcessState.NotRunning
         playing = busy and self.operation in ("play", "anchor")
         serial = self.devices.currentData()
-        allowed = bool(serial and self.segments and not busy and self.pending() in ("", serial))
-        self.anchor.setEnabled(allowed and not self.detached)
+        detached = self.detached and bool(serial) and serial == self.device
+        allowed = bool(serial and self.segments and not busy)
+        self.anchor.setEnabled(allowed and not detached)
         self.play.setEnabled(allowed)
-        self.play.setText("继续中断的回放" if self.detached else "开始回放")
+        self.play.setText("继续中断的回放" if detached else "开始回放")
         remaining = max(0, self.times[-1] - self.times[self.last_index]) if self.times else 0
         if playing and not self.paused and remaining:
             end = datetime.now() + timedelta(seconds=remaining)
@@ -183,11 +187,11 @@ class Console(QWidget):
         self.pause.setEnabled(playing)
         self.pause.setText("继续" if self.paused else "暂停")
         self.seek.setEnabled(playing)
-        self.restore.setEnabled(playing or (not busy and bool(self.pending() or serial)))
+        self.restore.setEnabled(playing or (not busy and bool(serial or self.pending())))
         for widget in (self.refresh, self.devices, self.default_track, self.open, self.pace, self.km,
                        self.datum, self.east, self.north, self.centerline):
-            widget.setEnabled(not busy and (not self.detached or widget in (self.refresh, self.devices)))
-        self.laps.setEnabled(self.km.value() == 0 and not busy and not self.detached)
+            widget.setEnabled(not busy and (not detached or widget in (self.refresh, self.devices)))
+        self.laps.setEnabled(self.km.value() == 0 and not busy and not detached)
 
     def choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "导入轨迹", "", "轨迹 (*.gpx *.kml *.kmz)")
@@ -239,14 +243,17 @@ class Console(QWidget):
 
     def start(self, action):
         try:
-            if not self.detached:
+            serial = self.devices.currentData()
+            resuming = self.detached and serial == self.device
+            if not resuming:
                 self.points = timeline(self.adjusted_segments(), self.gpx, self.pace.value(),
                                        self.laps.value(), self.km.value() * 1000)
                 self.last_index = 0
             self.times = [point["offset"] for point in self.points]
             self.seek.setMaximum(round(self.times[-1]))
             self.write(self.route_file, json.dumps(self.points))
-            self.device = self.devices.currentData()
+            self.previous_pending = self.pending()
+            self.device = serial
             self.write(self.marker, self.device)
         except Exception as error:
             self.status.setText(str(error))
@@ -269,6 +276,8 @@ class Console(QWidget):
     def launch(self, action, *args):
         if self.bridge.state() != QProcess.ProcessState.NotRunning:
             return
+        if action == "restore":
+            self.restore_device = args[0]
         self.operation = action
         self.buffer.clear()
         self.paused = action == "anchor"
@@ -292,11 +301,13 @@ class Console(QWidget):
             index -= 1
         self.command(f"seek {index}")
 
-    def reset(self):
+    def reset(self, _checked=False, *, target=None):
         if self.bridge.state() != QProcess.ProcessState.NotRunning:
             self.command("reset")
         else:
-            self.launch("restore", self.pending() or self.devices.currentData())
+            target = target or self.devices.currentData() or self.pending()
+            if target:
+                self.launch("restore", target)
 
     def receive(self):
         self.buffer.extend(bytes(self.bridge.readAllStandardOutput()))
@@ -311,7 +322,7 @@ class Console(QWidget):
             if event.get("message"):
                 self.status.setText(event["message"])
             if kind == "devices":
-                selected = self.pending() or self.devices.currentData()
+                selected = self.devices.currentData() or self.pending()
                 self.devices.clear()
                 for device in event["devices"]:
                     self.devices.addItem(f'{device["name"]} · {device["version"]} · {device["detail"]}',
@@ -321,7 +332,7 @@ class Console(QWidget):
                     self.devices.setCurrentIndex(index)
                 self.status.setText("请选择 USB 设备" if self.devices.count() else
                                     "未找到设备。检查数据线、iPhone 信任状态及 Apple Mobile Device Service。")
-                if self.pending():
+                if self.pending() and not self.devices.count():
                     self.status.setText("有待恢复的定位会话，请连接原 iPhone。")
             elif kind == "point":
                 self.last_index = event["index"]
@@ -334,26 +345,39 @@ class Console(QWidget):
             elif kind == "mode":
                 self.paused = event["paused"]
             elif kind == "cleared":
-                self.marker.unlink(missing_ok=True)
+                self.previous_pending = ""
+                self.clear_pending_for_active_device()
                 self.detached = False
                 self.device = None
                 self.preview.current = None
                 self.preview.update()
+            elif kind == "result" and event.get("clean") and self.operation in ("play", "anchor", "restore"):
+                if self.operation in ("play", "anchor") and self.previous_pending:
+                    self.write(self.marker, self.previous_pending)
+                else:
+                    self.clear_pending_for_active_device()
             self.sync_controls()
+
+    def clear_pending_for_active_device(self):
+        target = self.restore_device if self.operation == "restore" else self.device
+        pending = self.pending()
+        if not pending or pending == target or self.devices.findData(pending) < 0:
+            self.marker.unlink(missing_ok=True)
 
     def finished(self, code, _status):
         self.receive()
+        self.previous_pending = ""
         if self.operation == "restore" and not self.pending() and code == 0:
             self.status.setText("恢复请求已发送，请在 iPhone 上确认。")
         if self.operation in ("play", "anchor"):
             if not self.pending() and code == 0:
                 self.status.setText("恢复请求已发送，请在 iPhone 上确认。")
-            elif code != 0 and self.pending():
+            elif code != 0 and self.pending() == self.device:
                 self.detached = True
         self.sync_controls()
         if self.closing:
-            if self.operation == "list" and self.pending():
-                self.reset()
+            if self.operation == "list" and self.pending() and self.devices.findData(self.pending()) >= 0:
+                self.reset(target=self.pending())
             else:
                 self.close()
 
@@ -366,15 +390,16 @@ class Console(QWidget):
 
     def closeEvent(self, event):
         busy = self.bridge.state() != QProcess.ProcessState.NotRunning
+        pending_connected = bool(self.pending()) and self.devices.findData(self.pending()) >= 0
         if self.closing and not busy:
             event.accept()
-        elif busy or self.pending():
+        elif busy or pending_connected:
             event.ignore()
             self.closing = True
             if self.operation in ("play", "anchor") and busy:
                 self.command("quit")
             elif not busy:
-                self.reset()
+                self.reset(target=self.pending())
             QTimer.singleShot(8000, self.close_timeout)
         else:
             event.accept()
