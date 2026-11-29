@@ -22,7 +22,7 @@ try {
     $dependencies = @($manifest.Packages | Where-Object { $_.Name -ne 'AppleInc.AppleDevices' } | ForEach-Object {
         $dependency = $_
         $installed = Get-AppxPackage -Name $dependency.Name | Where-Object {
-            $_.Publisher -eq $dependency.Publisher -and [version]$_.Version -ge [version]$dependency.Version -and $_.Status -eq 'Ok'
+            $_.Publisher -eq $dependency.Publisher -and $_.Architecture.ToString() -eq $dependency.Architecture -and [version]$_.Version -ge [version]$dependency.Version -and $_.Status -eq 'Ok'
         }
         if (-not $installed) { Join-Path $PackageDirectory $dependency.File }
     })

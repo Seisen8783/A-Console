@@ -30,6 +30,7 @@ $records = @($packages | ForEach-Object {
             Name = $identity.GetAttribute('Name')
             Publisher = $identity.GetAttribute('Publisher')
             Version = $identity.GetAttribute('Version')
+            Architecture = if ($identity.HasAttribute('ProcessorArchitecture')) { $identity.GetAttribute('ProcessorArchitecture') } else { 'neutral' }
             SHA256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     } finally { $zip.Dispose() }
