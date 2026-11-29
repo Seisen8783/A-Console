@@ -62,7 +62,7 @@ Windows 版为测试版，目标环境为 **Windows 11 x64** 和 **iOS 17.4 或�
 ### 1. 安装控制台和 USB 组件
 
 1. [下载 A Console 0.1.6 Windows x64 安装包](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe)。此版内置「Apple 设备（Apple Devices）」正式安装包及依赖。安装向导默认勾选 **Install bundled Apple Devices (offline)**，无需联网或 WinGet；已安装且正常的 Apple 设备会跳过。
-2. 如曾跳过 Apple 设备，请重新运行 EXE 并勾选该选项。安装失败可在向导中重试。静默部署时，请先为目标用户运行安装目录内的 `install-apple-devices.ps1`，或在安装 A Console 后运行它。
+2. 如曾跳过 Apple 设备，请重新运行 EXE 并勾选该选项。安装失败可在向导中重试。静默部署完成后，请以目标用户身份运行安装目录内的 `install-apple-devices.ps1`。
 3. 安装包内置 Python、设备桥接依赖和便携版 uv。安装器仅在 PATH 中找不到 uv 时将其放入 A Console 自己的工具目录。
 4. 旧版 [0.1.5 EXE](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.5/A-Console-0.1.5-Windows-x64.exe) 未内置 Apple 设备；使用旧版时请另行从 Microsoft Store 安装 Apple 设备。
 
