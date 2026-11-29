@@ -1,0 +1,73 @@
+name: Publish verified Windows installer
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Windows console build run ID
+        required: true
+      release_tag:
+        description: Existing windows-vX.Y.Z source tag and release
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Verify build provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^windows-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh run view "$BUILD_RUN" --json conclusion,headSha,workflowName > build.json
+          gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" > tag.json
+          python3 - <<'PYCODE'
+          import json
+          build = json.load(open('build.json'))
+          tag = json.load(open('tag.json'))
+          assert build['conclusion'] == 'success', build
+          assert build['workflowName'] == 'Windows console', build
+          assert tag['object']['type'] == 'commit', tag
+          assert build['headSha'] == tag['object']['sha'], 'Build does not match source tag'
+          PYCODE
+      - name: Download and verify installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$BUILD_RUN" --name a-console-windows-x64 --dir dist
+          python3 - <<'PYCODE'
+          import hashlib, json, os
+          from pathlib import Path
+          files = list(Path('dist').glob('*.exe'))
+          assert len(files) == 1, files
+          installer = files[0]
+          expected_name = 'A-Console-' + os.environ['RELEASE_TAG'].removeprefix('windows-v') + '-Windows-x64.exe'
+          assert installer.name == expected_name
+          expected = Path(str(installer) + '.sha256').read_text().split()[0]
+          actual = hashlib.file_digest(installer.open('rb'), 'sha256').hexdigest()
+          assert actual == expected, 'Installer checksum mismatch'
+          Path('expected.json').write_text(json.dumps({'name': installer.name, 'digest': 'sha256:' + actual, 'size': installer.stat().st_size}))
+          PYCODE
+      - name: Upload and publish verified release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Replace only the installer for this exact source tag, including a partial upload.
+          gh release upload "$RELEASE_TAG" dist/*.exe dist/*.sha256 --clobber
+          gh release view "$RELEASE_TAG" --json assets > release.json
+          python3 - <<'PYCODE'
+          import json
+          expected = json.load(open('expected.json'))
+          assets = json.load(open('release.json'))['assets']
+          asset = next(a for a in assets if a['name'] == expected['name'])
+          assert asset['digest'] == expected['digest'], 'Uploaded digest mismatch'
+          assert asset['size'] == expected['size'], 'Uploaded size mismatch'
+          PYCODE
+          gh release edit "$RELEASE_TAG" --draft=false
