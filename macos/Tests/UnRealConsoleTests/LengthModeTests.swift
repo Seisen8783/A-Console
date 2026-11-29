@@ -17,6 +17,26 @@ final class LengthModeTests: XCTestCase {
         XCTAssertEqual(ConsoleModel.shared.lengthMode, .laps)
     }
 
+    func testOriginalRouteHonorsLapsWithCenterlineDisabled() throws {
+        let model = loadedModel()
+        defer { model.loadBundledTrack() }
+        model.setCenterline(false)
+        let route = try XCTUnwrap(model.route)
+        model.setLaps("3")
+
+        XCTAssertEqual(model.lapCount, 3)
+        XCTAssertEqual(model.timeline.count, (route.points.count - 1) * 3 + 1)
+        XCTAssertEqual(model.totalDuration, route.duration * 3, accuracy: 0.001)
+        XCTAssertTrue(model.showsLap)
+        XCTAssertEqual(model.timelineLaps, 3)
+        XCTAssertEqual(model.totalMeters, model.lapMeters * 3, accuracy: 0.001)
+
+        model.setLaps("0")
+        XCTAssertNil(model.lapCount)
+        model.setLaps("100")
+        XCTAssertNil(model.lapCount)
+    }
+
     func testModesAreMutuallyExclusive() {
         let model = loadedModel()
         model.setLengthMode(.kilometers)

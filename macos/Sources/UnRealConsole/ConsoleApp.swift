@@ -182,9 +182,18 @@ struct ConsoleView: View {
 
             Spacer()
             if let serial = model.pendingID, !model.busy {
-                Label("设备 …\(serial.suffix(5)) 定位状态待确认", systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Label("设备 …\(serial.suffix(5)) 待重置", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("忽略") { model.dismissPending() }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("清除该设备的待重置提醒，不影响当前连接的 iPhone")
+                }
             }
             Button { model.locateStart() } label: { Label("接管定位权限", systemImage: "mappin.circle") }
                 .buttonStyle(.borderedProminent)

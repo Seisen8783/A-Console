@@ -70,11 +70,13 @@ final class ConsoleModel: ObservableObject {
     private var receivedResult = false
     private var lastDiagnostic: String?
     private var settingsSync: DispatchWorkItem?
+    private var activeSerial: String?
+    private var previousPending: String?
 
     var busy: Bool { operation != nil }
     var playing: Bool { operation == .play || operation == .anchor }
     var canEditSettings: Bool { !busy || (playing && paused && !stopping) }
-    var showsLap: Bool { !usesKilometers && useCenterline && loop != nil && !timeline.isEmpty }
+    var showsLap: Bool { !usesKilometers && !timeline.isEmpty }
     var timelineLaps: Int {
         guard showsLap, let route, route.points.count > 1 else { return 1 }
         return (timeline.count - 1) / (route.points.count - 1)
@@ -88,12 +90,12 @@ final class ConsoleModel: ObservableObject {
         (route?.untimedSegments != nil && ReplayPace.parse(paceInput) != appliedPace) || lapCount != timelineLaps
     }
 
-    var canAnchor: Bool { !busy && (pendingID == nil || pendingID == deviceID) && !deviceID.isEmpty && !timeline.isEmpty }
+    /// 只要当前连接并选中了任意一台 iPhone 且不在忙碌中，就允许直接操作，绝不被历史设备 UDID 锁死。
+    var canAnchor: Bool { !busy && !deviceID.isEmpty && !timeline.isEmpty }
     var canRestore: Bool { playing ? !stopping : !busy && !restoreDeviceID.isEmpty }
     var lapCount: Int? {
         // 公里数模式优先，此时「圈数」由目标长度决定。
         if usesKilometers { return 1 }
-        guard useCenterline && loop != nil else { return 1 }
         guard let value = Int(lapsInput), (1...99).contains(value) else { return nil }
         return value
     }
@@ -121,7 +123,8 @@ final class ConsoleModel: ObservableObject {
     }
     private var canApplySettings: Bool { !invalidPace && !invalidKilometers && lapCount != nil && !lapLimitExceeded && pendingUpdate == nil }
     var invalidPace: Bool { route?.untimedSegments != nil && ReplayPace.parse(paceInput) == nil }
-    var restoreDeviceID: String { pendingID ?? deviceID }
+    /// 当前有已选中的 USB 设备时始终优先操作该设备，仅在列表为空时回退到历史待确认设备。
+    var restoreDeviceID: String { !deviceID.isEmpty ? deviceID : (pendingID ?? "") }
 
     /// 目标公里数（米）。仅在公里数模式下有效。
     var targetMeters: Double? {
@@ -617,6 +620,12 @@ final class ConsoleModel: ObservableObject {
         return true
     }
 
+    func dismissPending() {
+        guard !busy else { return }
+        recordPending(nil)
+        error = nil
+    }
+
     private func recordPending(_ serial: String?) {
         pendingID = serial
         UserDefaults.standard.set(serial, forKey: pendingKey)
@@ -650,8 +659,9 @@ final class ConsoleModel: ObservableObject {
         trackFile = file
         process = task
         input = commands.fileHandleForWriting
-        let previousPending = pendingID
-        if let serial { recordPending(serial) }
+        activeSerial = serial
+        previousPending = pendingID
+        if action != .restore, let serial { recordPending(serial) }
 
         do {
             try task.run()
@@ -739,10 +749,21 @@ final class ConsoleModel: ObservableObject {
             elapsed = event.elapsed ?? 0
             elapsedUpdatedAt = Date()
         case "cleared":
-            recordPending(nil)
+            previousPending = nil
+            if pendingID == nil || pendingID == activeSerial || !devices.contains(where: { $0.id == pendingID }) {
+                recordPending(nil)
+            }
         case "result":
             receivedResult = true
-            if operation == .restore && event.clean == true { recordPending(nil) }
+            if event.clean == true {
+                if operation == .restore {
+                    if pendingID == nil || pendingID == activeSerial || !devices.contains(where: { $0.id == pendingID }) {
+                        recordPending(nil)
+                    }
+                } else if operation == .play || operation == .anchor {
+                    recordPending(previousPending)
+                }
+            }
             if event.ok == true {
                 status = event.message ?? "操作完成"
             } else {
@@ -760,6 +781,8 @@ final class ConsoleModel: ObservableObject {
         process = nil
         let hadSession = playing
         operation = nil
+        activeSerial = nil
+        previousPending = nil
         trackFile = nil
         pendingUpdate = nil
         settingsSync?.cancel()
@@ -775,6 +798,22 @@ final class ConsoleModel: ObservableObject {
         let reply = termination
         termination = nil
         reply?()
+    }
+
+    func setPendingForTesting(_ serial: String?) {
+        recordPending(serial)
+    }
+
+    func simulateBridgeSessionForTesting(action: String, serial: String?, events: [String]) {
+        guard let op = BridgeOperation(rawValue: action) else { return }
+        operation = op
+        activeSerial = serial
+        previousPending = pendingID
+        if op != .restore, let serial { recordPending(serial) }
+        for line in events {
+            consume(Data(line.utf8))
+        }
+        finish()
     }
 
     private static var bridgeLauncher: (url: URL, prefix: [String])? {
