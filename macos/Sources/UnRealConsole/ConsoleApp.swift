@@ -133,12 +133,6 @@ struct ConsoleView: View {
                 }
                 .disabled(model.busy)
                 .help(model.reportAlignment.help)
-                if let error = model.reportLandingErrorMeters {
-                    Text("估算上报坐标与轨迹相差 \(Int(error.rounded())) 米")
-                        .font(.caption)
-                        .foregroundStyle(error > 50 ? .orange : .secondary)
-                        .help("假设接收方将坐标转换为 GCJ-02 时的估算；实际处理方式需独立验证。")
-                }
                 calibrationFields
                 if model.route?.untimedSegments != nil {
                     HStack {
@@ -302,26 +296,29 @@ struct ConsoleView: View {
 
 
     private var calibrationFields: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("标定偏移（米）")
-            HStack(spacing: 6) {
-                TextField("东", text: eastBinding)
-                    .textFieldStyle(.roundedBorder)
-                    .monospacedDigit()
-                    .frame(width: 62)
-                    .accessibilityLabel("标定偏移东向，米")
-                Text("东").foregroundStyle(.secondary)
-                TextField("北", text: northBinding)
-                    .textFieldStyle(.roundedBorder)
-                    .monospacedDigit()
-                    .frame(width: 62)
-                    .accessibilityLabel("标定偏移北向，米")
-                Text("北").foregroundStyle(.secondary)
+        DisclosureGroup("标定偏移（米）") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    TextField("东", text: eastBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(width: 62)
+                        .accessibilityLabel("标定偏移东向，米")
+                    Text("东").foregroundStyle(.secondary)
+                    TextField("北", text: northBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(width: 62)
+                        .accessibilityLabel("标定偏移北向，米")
+                    Text("北").foregroundStyle(.secondary)
+                }
+                .disabled(model.busy)
+                Text("把轨迹平移到服务端围栏的位置。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .disabled(model.busy)
-            Text("把轨迹平移到服务端围栏的位置。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
         }
     }
 

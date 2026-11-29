@@ -84,6 +84,7 @@ struct OnboardingView: View {
         .padding(28)
         .frame(minHeight: 410)
         .focusable()
+        .focusEffectDisabled()
         .onKeyPress(.rightArrow) {
             if index + 1 == steps.count { finish() } else { changePage(index + 1) }
             return .handled
@@ -123,8 +124,6 @@ struct OnboardingView: View {
             GuidePath(progress: progress, curved: index >= 2, returning: index == 4)
                 .frame(height: 30)
         }
-        .padding(16)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
         .accessibilityHidden(true)
     }
 }
