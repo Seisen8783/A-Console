@@ -19,6 +19,9 @@ jobs:
       - run: python -m pip install -r windows/requirements.txt
       - run: python -m unittest discover -s windows
       - run: python -m unittest discover -s macos/Tests/Python
+      - name: Stage official Apple Devices offline packages
+        shell: powershell
+        run: ./windows/stage-apple-devices.ps1
       - working-directory: windows
         run: |
           python -m PyInstaller --noconfirm bridge.spec
@@ -31,6 +34,13 @@ jobs:
           if (-not $installer) { throw "Installer missing" }
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($installer.Name)" | Set-Content -Encoding ascii "$($installer.FullName).sha256"
+      - name: Verify bundled Apple Devices install and repeat install
+        shell: powershell
+        run: |
+          & ./windows/install-apple-devices.ps1 -PackageDirectory ./windows/dist/apple-devices
+          if ($LASTEXITCODE -ne 0) { throw "Offline Apple Devices installation failed" }
+          & ./windows/install-apple-devices.ps1 -PackageDirectory ./windows/dist/apple-devices
+          if ($LASTEXITCODE -ne 0) { throw "Apple Devices repeat installation failed" }
       - name: Verify installed app starts
         working-directory: windows
         run: |
@@ -49,6 +59,13 @@ jobs:
           if (-not (Test-Path $installedTrack)) { throw "Default track missing from installation" }
           if ((Get-FileHash $installedTrack).Hash -ne (Get-FileHash $sourceTrack).Hash) {
             throw "Installed default track differs from the source"
+          }
+          $bundled = Join-Path $appDir 'apple-devices'
+          $manifest = Get-Content (Join-Path $bundled 'packages.json') -Raw | ConvertFrom-Json
+          foreach ($package in $manifest.Packages) {
+            if ((Get-FileHash (Join-Path $bundled $package.File)).Hash -ne $package.SHA256) {
+              throw 'Installed Apple Devices payload differs from staged payload'
+            }
           }
           $uvDir = Join-Path $appDir 'tools\uv'
           $uv = Join-Path $uvDir 'uv.exe'

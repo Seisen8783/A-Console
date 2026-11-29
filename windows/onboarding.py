@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 STEPS = (
     ("连接 iPhone", "用数据线连接 iPhone。解锁手机，轻点「信任」。",
      ("电脑", "USB", "信任此电脑"),
-     "Windows 需要 Apple Mobile Device Service。可通过 Apple 官网的 Windows 版 iTunes 安装。"),
+     "安装向导内可离线安装内置的「Apple 设备」。如曾跳过，请重新运行安装包并勾选该选项。"),
     ("开启开发者模式", "开启开发者模式，按手机提示重启并确认。",
      ("设置", "隐私与安全性", "开发者模式"),
      "找不到开关时，可参考 Windows 使用说明中的 reveal-developer-mode。"),

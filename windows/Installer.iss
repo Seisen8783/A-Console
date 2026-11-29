@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "0.1.5"
+#define AppVersion "0.1.6"
 #endif
 [Setup]
 AppId=UnRealConsoleWindows
@@ -20,12 +20,14 @@ AppPublisherURL=https://github.com/Seisen8783/A-Console
 DefaultDirName={localappdata}\Programs\A Console
 
 [Tasks]
-Name: "appledevices"; Description: "Install Apple device support with iTunes (requires administrator approval)"; Check: NeedsAppleDeviceSupport
+Name: "appledevices"; Description: "Install bundled Apple Devices (offline)"; Check: InstallAppleDevicesInteractively
 
 [Files]
 Source: "dist\A Console\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Source: "dist\bridge\*"; DestDir: "{app}\bridge"; Flags: recursesubdirs ignoreversion
 Source: "dist\uv\*"; DestDir: "{app}\tools\uv"; Flags: ignoreversion; Check: NeedsBundledUV
+Source: "dist\apple-devices\*"; DestDir: "{app}\apple-devices"; Flags: recursesubdirs ignoreversion
+Source: "install-apple-devices.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"
 Source: "..\macos\Tests\Fixtures\sample.gpx"; DestDir: "{app}\samples"
 Source: "..\macos\Sources\UnRealConsole\Resources\default-track.kmz"; DestDir: "{app}\tracks"; Flags: ignoreversion
@@ -34,78 +36,58 @@ Source: "..\macos\Sources\UnRealConsole\Resources\default-track.kmz"; DestDir: "
 Name: "{group}\A Console"; Filename: "{app}\A Console.exe"
 
 [Code]
-const
-  AppleDeviceServiceKey = 'SYSTEM\CurrentControlSet\Services\Apple Mobile Device Service';
-  AppleInstallerName = 'iTunes64Setup.exe';
-  AppleInstallerURL = 'https://secure-appldnld.apple.com/itunes12/142-28289-20261026-6acff6c8-72eb-4045-84eb-fd35239ac645/iTunes64Setup.exe';
-  AppleInstallerSHA256 = '221a24203f6182b7dc0e18055b1e9338a0c3c992c7fefe6b3be0460caf29db4d';
-
 var
-  AppleDownload: TDownloadWizardPage;
+  AppleDevicesProgress: TOutputMarqueeProgressWizardPage;
 
 function NeedsBundledUV: Boolean;
 begin
   Result := FileSearch('uv.exe', GetEnv('PATH')) = '';
 end;
 
-function NeedsAppleDeviceSupport: Boolean;
+function InstallAppleDevicesInteractively: Boolean;
 begin
-  Result := not WizardSilent and not RegKeyExists(HKLM, AppleDeviceServiceKey);
+  Result := not WizardSilent;
 end;
 
-procedure PrepareAppleInstaller(const InstallerPath: String);
+function InstallAppleDevices: Boolean;
 var
-  LocalInstaller: String;
-begin
-  LocalInstaller := ExpandConstant('{src}\') + AppleInstallerName;
-  if FileExists(LocalInstaller) then
-  begin
-    Log('Using the local iTunes installer beside A Console Setup.');
-    if not FileCopy(LocalInstaller, InstallerPath, True) then
-      RaiseException('Could not copy the local iTunes installer.');
-    if CompareText(GetSHA256OfFile(InstallerPath), AppleInstallerSHA256) <> 0 then
-      RaiseException('The local iTunes installer could not be verified. Download the matching installer from the A Console installation guide.');
-  end
-  else
-  begin
-    AppleDownload.Clear;
-    AppleDownload.Add(AppleInstallerURL, AppleInstallerName, AppleInstallerSHA256);
-    AppleDownload.Show;
-    try
-      AppleDownload.Download;
-    finally
-      AppleDownload.Hide;
-    end;
-  end;
-end;
-
-procedure InstallAppleDeviceSupport;
-var
-  InstallerPath: String;
+  PowerShell, Parameters: String;
   ResultCode: Integer;
 begin
-  InstallerPath := ExpandConstant('{tmp}\') + AppleInstallerName;
-  PrepareAppleInstaller(InstallerPath);
-  if not ShellExec('runas', InstallerPath, '', ExpandConstant('{tmp}'),
-      SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
-    RaiseException(SysErrorMessage(ResultCode));
+  PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
 
-  if not RegKeyExists(HKLM, AppleDeviceServiceKey) then
-    RaiseException(Format('Apple Mobile Device Service was not found after setup (exit code %d).', [ResultCode]));
+  Parameters := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
+    AddQuotes(ExpandConstant('{app}\install-apple-devices.ps1'));
+  AppleDevicesProgress.SetText('Installing Apple Devices from bundled files.', 'No download is required.');
+  AppleDevicesProgress.Show;
+  try
+    AppleDevicesProgress.Animate;
+    Result := ExecAsOriginalUser(PowerShell, Parameters,
+      ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if Result then
+    begin
+      Log('Apple Devices setup exit code: ' + IntToStr(ResultCode));
+      Result := ResultCode = 0;
+    end
+    else
+      Log('Could not start Apple Devices setup: ' + SysErrorMessage(ResultCode));
+  finally
+    AppleDevicesProgress.Hide;
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and NeedsAppleDeviceSupport and
+  if (CurStep = ssPostInstall) and InstallAppleDevicesInteractively and
       WizardIsTaskSelected('appledevices') then
   begin
-    try
-      InstallAppleDeviceSupport;
-    except
-      Log('Apple device setup: ' + GetExceptionMessage);
-      MsgBox('A Console was installed. Apple device support could not be set up.' + #13#10 +
-        'Install Windows iTunes from Apple before connecting an iPhone.' + #13#10 + #13#10 +
-        GetExceptionMessage, mbInformation, MB_OK);
+    while not InstallAppleDevices do
+    begin
+      if MsgBox('A Console is installed. Apple Devices could not be installed.' + #13#10 +
+        'Check Windows app installation policies and the installation log, then retry.' + #13#10 +
+        'Choose Retry to try again or Cancel to finish without Apple Devices.',
+        mbInformation, MB_RETRYCANCEL) <> IDRETRY then
+        Break;
     end;
   end;
 end;
@@ -122,9 +104,8 @@ procedure InitializeWizard;
 var
   Repository: TNewButton;
 begin
-  AppleDownload := CreateDownloadPage('Apple device support',
-    'Downloading the official Windows iTunes installer from Apple.', nil);
-  AppleDownload.ShowBaseNameInsteadOfUrl := True;
+  AppleDevicesProgress := CreateOutputMarqueeProgressPage('Apple Devices',
+    'Preparing bundled iPhone USB support.');
   WizardForm.Caption := 'A Console {#AppVersion}';
   Repository := TNewButton.Create(WizardForm);
   Repository.Parent := WizardForm;
