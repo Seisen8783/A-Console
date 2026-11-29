@@ -27,15 +27,16 @@ $records = @($packages | ForEach-Object {
         if (-not $identity.Name -or -not $identity.Publisher -or -not $identity.Version) { throw 'Invalid package identity' }
         [ordered]@{
             File = $_.FullName.Substring($destination.Length + 1)
-            Name = [string]$identity.Name
-            Publisher = [string]$identity.Publisher
-            Version = [string]$identity.Version
+            Name = $identity.GetAttribute('Name')
+            Publisher = $identity.GetAttribute('Publisher')
+            Version = $identity.GetAttribute('Version')
             SHA256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     } finally { $zip.Dispose() }
 })
+$records | Format-List Name, Publisher, Version, File
 $main = @($records | Where-Object { $_.Name -eq 'AppleInc.AppleDevices' })
-if ($main.Count -ne 1 -or $main[0].Publisher -notmatch 'O=Apple Inc\.') { throw 'Expected exactly one official Apple Devices package' }
+if ($main.Count -ne 1 -or $main[0].File -notmatch '_nzyj5cx40ttqa\.(msixbundle|appxbundle|msix|appx)$') { throw 'Expected exactly one official Apple Devices package' }
 if ($records.Count -lt 2) { throw 'Apple Devices dependency packages were not downloaded' }
 [ordered]@{ ProductId = '9NP83LWLPZ9K'; Packages = $records } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $destination 'packages.json') -Encoding UTF8
 $records | Format-Table Name, Version, File

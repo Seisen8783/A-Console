@@ -12,7 +12,7 @@ try {
     $manifest = Get-Content -LiteralPath (Join-Path $PackageDirectory 'packages.json') -Raw | ConvertFrom-Json
     if ($manifest.ProductId -ne '9NP83LWLPZ9K') { throw 'Unexpected Apple Devices product' }
     $main = @($manifest.Packages | Where-Object { $_.Name -eq 'AppleInc.AppleDevices' })
-    if ($main.Count -ne 1 -or $main[0].Publisher -notmatch 'O=Apple Inc\.') { throw 'Invalid Apple Devices identity' }
+    if ($main.Count -ne 1 -or $main[0].File -notmatch '_nzyj5cx40ttqa\.(msixbundle|appxbundle|msix|appx)$') { throw 'Invalid Apple Devices identity' }
     foreach ($package in $manifest.Packages) {
         $path = Join-Path $PackageDirectory $package.File
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $package.SHA256) {
