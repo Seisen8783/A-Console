@@ -3,13 +3,9 @@ $destination = Join-Path $PSScriptRoot 'dist\apple-devices'
 if (Test-Path $destination) { Remove-Item $destination -Recurse -Force }
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 
-# Download official Store packages at build time, never on the target computer.
-if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-    Install-Module Microsoft.WinGet.Client -Force -Repository PSGallery
-    Repair-WinGetPackageManager -AllUsers -Force -Latest
-}
-& winget.exe download --id 9NP83LWLPZ9K --exact --source msstore --architecture x64 --platform Windows.Desktop --skip-license --accept-source-agreements --accept-package-agreements --disable-interactivity --download-directory $destination
-if ($LASTEXITCODE -ne 0) { throw "Apple Devices download failed: $LASTEXITCODE" }
+# Query the public Microsoft Store catalog and Windows Update delivery service.
+# Only original Retail packages and dependencies are downloaded; no account is used.
+& (Join-Path $PSScriptRoot 'vendor\store-download\Download-StoreApp.ps1') -Id 9NP83LWLPZ9K -Arch x64 -Ring Retail -OutDir $destination
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $packages = @(Get-ChildItem $destination -Recurse -File | Where-Object { $_.Extension -in '.msix', '.appx', '.msixbundle', '.appxbundle' })
