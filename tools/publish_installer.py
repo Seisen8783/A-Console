@@ -56,6 +56,16 @@ def publish_to_github(tag, release, paths):
 
 
 def publish_to_gitee(directory, paths):
+    # Fail before creating a commit or starting a large transfer.
+    oversized = [path for path in paths if path.stat().st_size > 100_000_000]
+    if oversized:
+        details = ", ".join(f"{path.name} ({path.stat().st_size:,} bytes)" for path in oversized)
+        raise SystemExit(
+            f"Gitee installer mirror is INCOMPLETE: {details} exceeds the 100 MB file limit. "
+            "Keep the GitHub download available and record the missing Gitee binary in its README; "
+            "do not report a dual-platform upload as complete."
+        )
+
     def git(*args, **kwargs):
         return subprocess.run(["git", "-C", directory, *args], check=True, **kwargs)
 
