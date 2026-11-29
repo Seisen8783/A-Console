@@ -7,7 +7,7 @@
 ## 一、下载 macOS & Windows 版本
 
 - **macOS 2.0.45** · [下载 macOS 安装包（DMG）](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.45/A-Console-2.0.45-macOS.dmg)
-- **Windows 0.1.6 测试版（内置 Apple 设备）** · [下载 Windows x64 安装包（EXE）](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe)
+- **Windows 0.1.6 测试版（内置 Apple 设备）** · [下载 Windows x64 安装包（EXE）](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe) · [Gitee 源码及镜像状态](https://gitee.com/songxiuyu2077/A-Console)
 
 macOS 版适用于 Apple 芯片 Mac、macOS 14 或以上，并需要一台运行 iOS 17 或以上的 iPhone。项目现名为 A Console，历史安装包使用 NoReal Console 或 UnReal Console 名称。
 

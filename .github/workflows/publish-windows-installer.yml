@@ -1,4 +1,4 @@
-name: Publish verified Windows installer
+name: Upload verified Windows installer to GitHub
 on:
   workflow_dispatch:
     inputs:
@@ -55,7 +55,7 @@ jobs:
           assert actual == expected, 'Installer checksum mismatch'
           Path('expected.json').write_text(json.dumps({'name': installer.name, 'digest': 'sha256:' + actual, 'size': installer.stat().st_size}))
           PYCODE
-      - name: Upload and publish verified release
+      - name: Upload and publish verified GitHub release
         shell: bash
         run: |
           set -euo pipefail
