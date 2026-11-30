@@ -1,10 +1,10 @@
 # A Console
 
-## macOS 远控开发预览（2.0.54）
+## macOS 远控开发预览（2.0.55）
 
-远控预览源码见 [开发 PR #3](https://github.com/Seisen8783/A-Console/pull/3)，已同步 GitHub 和 Gitee 的 `feature/macos-friend-remote` 分支。包含管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置和控制 URL 生成（行内复制图标、二维码默认折叠）；iOS 27.2 已完成短时真机验证，iOS 26 与公网完整流程仍待验收。
+远控预览源码见 [开发 PR #3](https://github.com/Seisen8783/A-Console/pull/3)，已同步 GitHub 和 Gitee 的 `feature/macos-friend-remote` 分支。包含管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置、控制 URL 行内复制图标及默认折叠二维码。2.0.55 使用 Mac 确认浏览器配对及签名激活，取消邮件验证码依赖；隔离浏览器配对和重连通过。线上设备入口当前有 Cloudflare 1033 隧道网络问题，真实公网、iOS 26 和长时间运行仍待验收。
 
-预览安装包仍在交付验证中，尚未替换下方稳定版。DMG 约 117 MiB，超过 Gitee 单文件 100 MB 限制，**Gitee 的 2.0.54 二进制镜像未完成**；Gitee 原有安装包和下载说明保持可用。
+[下载 2.0.55 预览安装包](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.55)。尚未替换下方稳定版。DMG 约 117 MiB，超过 Gitee 单文件 100 MB 限制，**Gitee 的 2.0.55 二进制镜像未完成**；Gitee 原有安装包和下载说明保持可用。
 
 通过 USB 连接自己的测试 iPhone，在 macOS 或 Windows 上预览和回放 GPX、KMZ 或 KML 轨迹。控制台支持定位到轨迹起点、暂停与继续、调整回放配速和圈数，也可以查看预计完成时间。
 
