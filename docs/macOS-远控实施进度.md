@@ -26,7 +26,7 @@
 
 - iOS 26.5.1 真机，以及 WDA 与回放并行验收。强制 WDA 模式已验证会明确停在未签名安装；手机没有 WDA，Mac 没有开发签名证书。
 - 原生应用内 WDA 签名准备向导、共享定位隧道和高帧率视频尚未完成，不能宣称 iOS 26 即装即用。
-- 实际 Cloudflare 部署、邮箱登录到本机回调、Secure Enclave 完整激活、真实 Access/DNS/Tunnel 和蜂窝网络验收。现有 Wrangler 登录可读取账号与资源，但创建长期集成令牌返回 403；需要专用最小权限服务端 Token。
+- Cloudflare 公网域名配置、邮箱登录到本机回调、Secure Enclave 完整激活、真实 Access/DNS/Tunnel 和蜂窝网络验收。现有 Wrangler 登录可读取账号与资源，但创建长期集成令牌返回 403；需要专用最小权限服务端 Token。
 - 两次各 30 分钟的真机并行稳定性验收。
 
 当前邀请容器为 `aconsole.friend-profile` v1；服务端 `sealedInvitation` 是 ES256 签名的 AES-GCM 密文。本机导入仅检查结构，不把导入成功当成授权成功。本机 `aconsole.machine-backup` v1 不包含设备私钥或 Tunnel 令牌，只能用原钥匙串密钥解密。
@@ -41,4 +41,6 @@
 - 自动化：91 项 Swift（含实际 Secure Enclave/钥匙串恢复测试）、31 项 Python、9 项 Cloudflare/Workers 测试通过；Wrangler 构建 dry-run 通过。
 - DMG：`dist/A-Console-2.0.51-macOS.dmg`，hdiutil 校验通过；SHA-256 `f8093c208aeb3dff8ee02e3021a25bfb2cb75fa765a9f4398e2c4a134611ccbe`。
 - DMG 约 117 MiB，超过 Gitee 单文件 100 MB 限制；Gitee 二进制镜像未完成，不得宣称双端安装包发布完成。
-- 公开服务尚未部署。当前代码和安装包属于开发预览，不代表 iOS 26 或公网完整验收通过。
+- Worker 已实际上传：`aconsole-friend-service`，版本 `739f524b-b13e-445f-805d-1de3df980413`；未配置公开路由，`workers_dev: false`。公网域名、Access 和专用服务端 Token 尚待配置，不能作为可用公网入口。
+- 本机私有 Secrets 文件已生成于应用支持目录，权限 0600；未加入仓库或安装包。
+- 源码分支与 `macos-v2.0.51` 标签已核对 GitHub/Gitee 一致，GitHub 开发 PR 为 #3。当前代码和安装包属于开发预览，不代表 iOS 26 或公网完整验收通过。
