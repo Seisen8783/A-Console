@@ -816,7 +816,7 @@ final class ConsoleModel: ObservableObject {
         finish()
     }
 
-    private static var bridgeLauncher: (url: URL, prefix: [String])? {
+    static var bridgeLauncher: (url: URL, prefix: [String])? {
         if Bundle.main.bundleURL.pathExtension == "app" {
             guard let python = Bundle.main.resourceURL?.appendingPathComponent("python/bin/python3"),
                   FileManager.default.isExecutableFile(atPath: python.path) else { return nil }

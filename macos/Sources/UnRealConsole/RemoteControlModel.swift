@@ -1,0 +1,287 @@
+import AppKit
+import Foundation
+import CoreImage.CIFilterBuiltins
+
+@MainActor
+final class RemoteControlModel: ObservableObject {
+    static let shared = RemoteControlModel()
+    @Published private(set) var running = false
+    @Published private(set) var message = "本机远控未启动"
+    @Published private(set) var publicRunning = false
+    private var tunnel: Process?
+    private var renewal: Task<Void, Never>?
+    private var localLink: URL?
+    private var publicLease: Double = 0
+    @Published private(set) var link: URL?
+    private var backend: Process?
+    private var gateway: Process?
+    private var gatewayInput: FileHandle?
+    private var directory: URL?
+    private var activity: NSObjectProtocol?
+    private var selectedDevice = ""
+    private var generation = UUID()
+
+    func start() {
+        guard !running else { return }
+        let model = ConsoleModel.shared
+        guard !model.deviceID.isEmpty else { message = "请先刷新并选择 USB iPhone"; return }
+        guard let launcher = ConsoleModel.bridgeLauncher,
+              let script = Bundle.module.url(forResource: "remote_server", withExtension: "py"),
+              let page = Bundle.module.url(forResource: "RemoteWeb", withExtension: nil)?.appendingPathComponent("index.html")
+        else { message = "缺少远控运行资源"; return }
+        let override = ProcessInfo.processInfo.environment["A_CONSOLE_REMOTE_EXECUTABLE"]
+        let executable = override.map { URL(fileURLWithPath: $0) }
+            ?? Bundle.main.resourceURL?.appendingPathComponent("remote/iphone-control")
+        guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else {
+            message = "安装包缺少已校验的远控工具，请使用包含远控组件的新版安装包"
+            return
+        }
+        do {
+            let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("AConsole/RemoteRuntime")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let run = URL(fileURLWithPath: "/tmp/ac-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: run, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            directory = run
+            selectedDevice = model.deviceID
+            let socket = run.appendingPathComponent("ctl.sock")
+            let daemon = Process()
+            daemon.executableURL = executable
+            daemon.arguments = ["--data-dir", root.appendingPathComponent("data").path, "--socket", socket.path, "daemon"]
+            var env = ProcessInfo.processInfo.environment
+            env["XDG_CONFIG_HOME"] = root.appendingPathComponent("config").path
+            env["IPHONE_UDID"] = selectedDevice
+            env["ICTL_IOS_BACKEND"] = "auto"
+            // Ignore unrelated global instance and task settings.
+            for key in ["IPHONE_CONTROL_INSTANCE", "IPHONE_CONTROL_TASK_TOKEN", "ICTL_SOCKET", "ICTL_DATA_DIR"] {
+                env.removeValue(forKey: key)
+            }
+            daemon.environment = env
+            daemon.standardOutput = FileHandle.nullDevice
+            daemon.standardError = FileHandle.nullDevice
+            try daemon.run()
+            backend = daemon
+            running = true
+            message = "正在连接手机；iOS 26 需要预先准备 WDA"
+            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                             reason: "A Console 本机远程控制")
+            let current = UUID(); generation = current
+            daemon.terminationHandler = { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.generation == current else { return }
+                    self.stop(); self.message = "手机控制后台已退出，请重新连接"
+                }
+            }
+            Task { [weak self] in
+                for _ in 0..<100 {
+                    guard let self, self.running, self.generation == current else { return }
+                    if FileManager.default.fileExists(atPath: socket.path) {
+                        self.launchGateway(launcher: launcher, script: script, page: page, socket: socket, generation: current)
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard let self, self.generation == current else { return }
+                self.stop(); self.message = "远控后台启动超时"
+            }
+        } catch { stop(); message = "远控启动失败，请检查运行资源及本机权限" }
+    }
+
+    private func launchGateway(launcher: (url: URL, prefix: [String]), script: URL, page: URL, socket: URL, generation current: UUID) {
+        let task = Process(), output = Pipe(), input = Pipe()
+        task.executableURL = launcher.url
+        task.arguments = launcher.prefix + ["-I", "-B", "-u", script.path, "--socket", socket.path,
+                                             "--udid", selectedDevice, "--page", page.path]
+        task.standardOutput = output; task.standardInput = input; task.standardError = FileHandle.nullDevice
+        gateway = task; gatewayInput = input.fileHandleForWriting
+        do { try task.run() }
+        catch { stop(); message = "无法启动本机网页服务"; return }
+        task.terminationHandler = { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == current else { return }
+                self.stop(); self.message = "本机网页服务已退出"
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let reader = output.fileHandleForReading
+            var buffer = Data()
+            while true {
+                let part = reader.availableData
+                if part.isEmpty { break }
+                buffer.append(part)
+                if buffer.count > 65536 { task.terminate(); break }
+                while let end = buffer.firstIndex(of: 10) {
+                    let line = Data(buffer.prefix(upTo: end)); buffer.removeSubrange(...end)
+                    Task { @MainActor in
+                        guard let self, self.generation == current else { return }
+                        self.receive(line)
+                    }
+                }
+            }
+        }
+    }
+
+    private func receive(_ data: Data) {
+        guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if event["kind"] as? String == "ready", let address = event["url"] as? String,
+           let url = URL(string: address), url.host == "127.0.0.1", url.scheme == "http" {
+            link = url; localLink = url; message = "本机网页已就绪；公网连接尚未启用"
+        } else if event["kind"] as? String == "host-request", let id = event["id"] as? String,
+                  let action = event["action"] as? String {
+            let deadline = event["expiresAt"] as? Double ?? 0
+            let result = deadline > Date().timeIntervalSince1970 ? execute(action) : (ok: false, state: [String: Any]())
+            if let line = try? JSONSerialization.data(withJSONObject: ["id": id, "ok": result.ok, "state": result.state]) {
+                try? gatewayInput?.write(contentsOf: line + Data([10]))
+            }
+        }
+    }
+
+    private func execute(_ action: String) -> (ok: Bool, state: [String: Any]) {
+        let m = ConsoleModel.shared
+        let bound = m.deviceID == selectedDevice
+        var allowed: [String] = []
+        if bound {
+            if m.canAnchor { allowed.append("anchor") }
+            if m.canPlay && !m.playing { allowed.append("start") }
+            if m.playing && !m.paused && !m.stopping { allowed.append("pause") }
+            if m.playing && m.paused && m.canPlay { allowed.append("resume") }
+            if m.canRestart { allowed.append("restart") }
+            if m.canRestore { allowed.append("restore") }
+        }
+        var ok = action == "snapshot"
+        if allowed.contains(action) {
+            ok = true
+            switch action {
+            case "anchor": m.locateStart()
+            case "start", "resume": m.start()
+            case "pause": m.pause()
+            case "restart": m.restart()
+            case "restore": m.restore()
+            default: ok = false
+            }
+        }
+        return (ok, ["route": m.route?.name ?? "", "status": bound ? m.status : "Mac 已切换设备，请停止并重新启动远控",
+                     "elapsed": m.elapsed, "duration": m.totalDuration, "meters": m.simulatedMeters,
+                     "totalMeters": m.totalMeters, "allowed": allowed, "paused": m.paused])
+    }
+
+    func startPublic() {
+        guard running, !publicRunning, let localLink, let port = localLink.port,
+              let invitation = RemoteProfileModel.shared.invitation else {
+            message = "请先激活好友配置并启动本机远控"; return
+        }
+        let current = generation
+        message = "正在验证云端授权和配置专属隧道"
+        Task { [self] in
+            do {
+                let config = try await FriendActivation.shared.runtime(for: invitation, port: port)
+                guard running, generation == current, let directory else { return }
+                let bundled = Bundle.main.resourceURL?.appendingPathComponent("remote/cloudflared")
+                let dev = ProcessInfo.processInfo.environment["A_CONSOLE_CLOUDFLARED"].map { URL(fileURLWithPath: $0) }
+                guard let executable = dev ?? bundled, FileManager.default.isExecutableFile(atPath: executable.path) else {
+                    throw ProfileError.invalid
+                }
+                let tokenFile = directory.appendingPathComponent("tunnel-token")
+                try Data(config.tunnelToken.utf8).write(to: tokenFile, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFile.path)
+                configurePublic(config)
+                let process = Process()
+                process.executableURL = executable
+                process.arguments = ["tunnel", "--no-autoupdate", "run", "--token-file", tokenFile.path]
+                process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+                try process.run(); tunnel = process; publicRunning = true
+                process.terminationHandler = { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.generation == current else { return }
+                        self.stopPublic(); self.message = "公网隧道已断开，本机控制和回放继续运行"
+                    }
+                }
+                var address = URLComponents(url: config.publicOrigin, resolvingAgainstBaseURL: false)!
+                address.fragment = nil; link = address.url
+                message = "公网隧道正在连接，可打开控制网页检查"
+                renewal = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 60_000_000_000)
+                        guard let self, !Task.isCancelled, self.generation == current, self.publicRunning else { return }
+                        do {
+                            let updated = try await FriendActivation.shared.runtime(for: invitation, port: port)
+                            guard self.generation == current, self.publicRunning else { return }
+                            self.configurePublic(updated)
+                        } catch {
+                            self.message = "云端授权暂时无法刷新，本机回放继续运行"
+                            if Date().timeIntervalSince1970 >= self.publicLease { self.stopPublic() }
+                        }
+                    }
+                }
+            } catch {
+                guard generation == current else { return }
+                stopPublic(); message = "公网连接未启用，请检查授权、云端配置和隧道运行资源"
+            }
+        }
+    }
+    private func configurePublic(_ config: RemoteRuntimeConfiguration) {
+        publicLease = config.leaseExpires
+        if let line = try? JSONSerialization.data(withJSONObject: ["kind": "remote-config",
+            "origin": config.publicOrigin.absoluteString, "aud": config.accessAud,
+            "team": config.accessTeamDomain, "email": config.email, "expires": config.leaseExpires]) {
+            try? gatewayInput?.write(contentsOf: line + Data([10]))
+        }
+    }
+    func stopPublic() {
+        renewal?.cancel(); renewal = nil
+        if let tunnel, tunnel.isRunning { tunnel.terminate() }
+        tunnel = nil; publicRunning = false; publicLease = 0; link = localLink
+        try? gatewayInput?.write(contentsOf: Data("{\"kind\":\"remote-config\",\"expires\":0}\n".utf8))
+    }
+    var displayLink: String {
+        guard let link, var url = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return "" }
+        url.fragment = nil
+        return url.string ?? ""
+    }
+    var qrImage: NSImage? {
+        guard publicRunning, let link else { return nil }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(link.absoluteString.utf8)
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 6, y: 6)),
+              let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 180, height: 180))
+    }
+    func generateLink() {
+        if running {
+            message = link == nil ? "控制链接正在生成" : (publicRunning ? "公网控制链接已生成" : "本机控制链接已生成；其他设备需启用公网远控")
+        } else { start() }
+    }
+    func copyLink() {
+        guard let link else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link.absoluteString, forType: .string)
+        message = publicRunning ? "已复制公网控制链接" : "已复制本机控制链接，仅可在这台 Mac 打开"
+    }
+    func openPage() { if let link { NSWorkspace.shared.open(link) } }
+    func stop() {
+        generation = UUID()
+        stopPublic()
+        localLink = nil
+        try? gatewayInput?.close(); gatewayInput = nil
+        if let gateway, gateway.isRunning { gateway.terminate() }
+        if let backend, backend.isRunning { backend.terminate() }
+        let oldGateway = gateway, oldBackend = backend, oldDirectory = directory
+        gateway = nil; backend = nil; link = nil; running = false
+        Task {
+            for _ in 0..<100 {
+                if oldGateway?.isRunning != true && oldBackend?.isRunning != true {
+                    if let oldDirectory { try? FileManager.default.removeItem(at: oldDirectory) }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+        // Keep the private socket directory until processes have actually exited; next launch uses a fresh one.
+        directory = nil
+        message = "本机远控已停止；回放由 Mac 独立管理"
+    }
+}

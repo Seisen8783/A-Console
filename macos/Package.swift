@@ -9,6 +9,10 @@ let package = Package(
             name: "UnRealConsole",
             resources: [
                 .copy("Resources/device_bridge.py"),
+                .copy("Resources/remote_rpc.py"),
+                .copy("Resources/remote_server.py"),
+                .copy("Resources/remote_access.py"),
+                .copy("Resources/RemoteWeb"),
                 .copy("Resources/VERSION"),
                 .copy("Resources/default-track.kmz"),
             ]

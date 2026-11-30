@@ -1,0 +1,230 @@
+"""Loopback-only A Console control gateway. Credentials and frames are never logged."""
+import argparse
+import asyncio
+import hmac
+import http.server
+import json
+import math
+import queue
+import secrets
+import sys
+import threading
+import time
+import uuid
+from urllib.parse import urlsplit
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from remote_rpc import request
+from remote_access import AccessVerifier
+
+MAX_BODY = 16_384
+ACTIONS = {'anchor', 'start', 'pause', 'resume', 'restart', 'restore'}
+
+class Host:
+    def __init__(self):
+        self.pending = {}
+        self.lock = threading.Lock()
+        self.output = threading.Lock()
+        self.closed = False
+        self.on_config = lambda _: None
+    def call(self, action):
+        key = uuid.uuid4().hex
+        result = queue.Queue(maxsize=1)
+        with self.lock:
+            if self.closed: raise RuntimeError('Mac connection closed')
+            self.pending[key] = result
+        try:
+            with self.output:
+                print(json.dumps({'kind': 'host-request', 'id': key, 'action': action, 'expiresAt': time.time() + 7.5}), flush=True)
+            answer = result.get(timeout=8)
+            if answer is None: raise RuntimeError('Mac connection closed')
+            return answer
+        finally:
+            with self.lock: self.pending.pop(key, None)
+    def receive(self):
+        try:
+            for line in sys.stdin:
+                if len(line) > MAX_BODY: continue
+                try: message = json.loads(line)
+                except ValueError: continue
+                if not isinstance(message, dict): continue
+                if message.get('kind') == 'remote-config':
+                    self.on_config(message)
+                    continue
+                with self.lock:
+                    target = self.pending.get(message.get('id'))
+                    if target and target.empty(): target.put_nowait(message)
+        finally:
+            with self.lock:
+                self.closed = True
+                for q in self.pending.values():
+                    if q.empty(): q.put_nowait(None)
+
+class Gateway(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+    def __init__(self, args, host):
+        self.args, self.host = args, host
+        self.remote = None
+        self.access = AccessVerifier()
+        host.on_config = self.configure_remote
+        self.token = secrets.token_urlsafe(32)
+        self.controller = None
+        self.controller_seen = 0
+        self.action_lock = threading.Lock()
+        self.screen_lock = threading.Lock()
+        self.actions = {}  # idempotency outcomes, bounded to 128
+        self.page = Path(args.page).read_bytes()
+        super().__init__(('127.0.0.1', 0), Handler)
+        self.origin = f'http://127.0.0.1:{self.server_port}'
+    def configure_remote(self, message):
+        self.remote = None
+        try:
+            u = urlsplit(message['origin'])
+            if (u.scheme != 'https' or not u.hostname or u.port or u.username or u.password
+                or u.path not in ('', '/') or u.query or u.fragment
+                or not isinstance(message['expires'], (int,float)) or not time.time() < message['expires'] <= time.time()+330
+                or not isinstance(message['aud'], str) or not 0 < len(message['aud']) <= 256
+                or not isinstance(message['email'], str) or '@' not in message['email']
+                or not isinstance(message['team'], str)):
+                return
+            self.remote = dict(message, origin='https://' + u.hostname, host=u.hostname)
+        except (KeyError, ValueError, TypeError): pass
+
+    def control(self, client, rid, operation):
+        if not client or len(client) > 80 or not rid or len(rid) > 80: return 400, {'error': 'Invalid request identity'}
+        if not self.action_lock.acquire(blocking=False): return 409, {'error': 'Another operation is running'}
+        try:
+            now = time.monotonic()
+            if self.controller != client and now - self.controller_seen < 30: return 409, {'error': 'Another browser controls this session'}
+            self.controller, self.controller_seen = client, now
+            key = (client, rid)
+            if key in self.actions: return self.actions[key]
+            try: answer = operation()
+            except Exception: answer = (502, {'error': 'Operation outcome unknown; refresh before trying again'})
+            self.actions[key] = answer
+            if len(self.actions) > 128: del self.actions[next(iter(self.actions))]
+            return answer
+        finally: self.action_lock.release()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+    def log_message(self, *args): pass
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+    def reply(self, status, value, content='application/json'):
+        body = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', content)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+        try: self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError): pass
+    def checked(self):
+        expected = f'127.0.0.1:{self.server.server_port}'
+        remote = self.server.remote
+        public = remote and self.headers.get_all('Host') == [remote['host']]
+        if public:
+            assertions = self.headers.get_all('Cf-Access-Jwt-Assertion') or []
+            if len(assertions) != 1 or not self.server.access.verify(assertions[0], remote):
+                self.reply(403, {'error': 'Cloud authorization expired or rejected'}); return False
+            expected = remote['host']
+        self.is_public = bool(public)
+        self.expected_origin = remote['origin'] if public else self.server.origin
+        if self.headers.get_all('Host') != [expected]:
+            self.reply(403, {'error': 'Host rejected'}); return False
+        if self.headers.get('Origin') not in (None, self.expected_origin):
+            self.reply(403, {'error': 'Origin rejected'}); return False
+        if self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin', 'none'):
+            self.reply(403, {'error': 'Cross-site request rejected'}); return False
+        return True
+    def authorized(self):
+        if not self.checked(): return False
+        if self.is_public: return True
+        provided = self.headers.get('Authorization', '')
+        if not hmac.compare_digest(provided, 'Bearer ' + self.server.token):
+            self.reply(401, {'error': 'Session expired; reopen from Mac'}); return False
+        return True
+    def do_GET(self):
+        if not self.checked(): return
+        if self.path in ('/', '/app.js', '/app.css'):
+            if self.path == '/': self.reply(200, self.server.page, 'text/html; charset=utf-8')
+            else:
+                p = Path(self.server.args.page).with_name(self.path[1:])
+                self.reply(200, p.read_bytes(), 'text/javascript' if self.path.endswith('.js') else 'text/css')
+            return
+        if not self.authorized(): return
+        try:
+            if self.path == '/api/state':
+                answer = self.server.host.call('snapshot')
+                self.reply(200, answer.get('state', {}))
+            elif self.path == '/api/screen':
+                if not self.server.screen_lock.acquire(blocking=False):
+                    self.reply(429, {'error': 'Frame pending'}); return
+                try:
+                    answer = asyncio.run(request(self.server.args.socket, self.server.args.udid, 'screenshot', region=None))
+                    self.reply(200, {'jpeg': answer.get('jpeg_base64'), 'geometry': answer.get('geometry')})
+                finally: self.server.screen_lock.release()
+            else: self.reply(404, {'error': 'Not found'})
+        except Exception: self.reply(503, {'error': 'Device or Mac is not ready'})
+    def do_POST(self):
+        if not self.authorized(): return
+        if self.headers.get('Origin') != self.expected_origin:
+            self.reply(403, {'error': 'Origin required'}); return
+        if self.headers.get('Content-Type') != 'application/json' or self.headers.get('Transfer-Encoding'):
+            self.reply(400, {'error': 'JSON required'}); return
+        try:
+            n = int(self.headers.get('Content-Length', '0'))
+            if not 0 < n <= MAX_BODY: raise ValueError()
+            b = json.loads(self.rfile.read(n))
+            if not isinstance(b, dict): raise ValueError()
+            action, rid, client = b.get('action'), b.get('requestId'), b.get('clientId')
+            if not isinstance(rid, str) or not isinstance(client, str): raise ValueError()
+            if self.path == '/api/replay' and action in ACTIONS:
+                def operation():
+                    answer = self.server.host.call(action)
+                    return (200 if answer.get('ok') else 409), answer
+            elif self.path == '/api/phone':
+                op, fields = self.phone(b)
+                def operation():
+                    asyncio.run(request(self.server.args.socket, self.server.args.udid, op, **fields))
+                    return 200, {'ok': True}
+            else: raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            self.reply(400, {'error': 'Invalid command'}); return
+        status, answer = self.server.control(client, rid, operation)
+        self.reply(status, answer)
+    @staticmethod
+    def phone(b):
+        def point(value):
+            if not isinstance(value, list) or len(value) != 2: raise ValueError()
+            if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or not 0 <= x <= 4096 for x in value): raise ValueError()
+            return value
+        if b['action'] == 'home': return 'press_button', {'button': 'home'}
+        if b['action'] == 'tap':
+            x,y = point(b['point']); return 'tap', {'x': x, 'y': y}
+        if b['action'] == 'swipe': return 'swipe', {'from': point(b['from']), 'to': point(b['to']), 'seconds': .35}
+        if b['action'] == 'type' and isinstance(b.get('text'), str) and 0 < len(b['text']) <= 2000:
+            return 'type_text', {'text': b['text'], 'submit': False}
+        raise ValueError()
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--socket', required=True)
+    parser.add_argument('--udid', required=True)
+    parser.add_argument('--page', required=True)
+    args = parser.parse_args()
+    host = Host()
+    server = Gateway(args, host)
+    def read():
+        host.receive()
+        server.shutdown()  # Closing the webpage does not close stdin; only the Mac owns this lifecycle.
+    threading.Thread(target=read, daemon=True).start()
+    print(json.dumps({'kind': 'ready', 'url': server.origin + '/#' + server.token}), flush=True)
+    try: server.serve_forever(poll_interval=.2)
+    finally: server.server_close()

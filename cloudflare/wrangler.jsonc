@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aconsole-friend-service",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [{ "name": "GRANTS", "class_name": "FriendGrant" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FriendGrant"] }],
+}

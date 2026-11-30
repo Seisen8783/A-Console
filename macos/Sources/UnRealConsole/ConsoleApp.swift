@@ -17,19 +17,21 @@ struct ConsoleApp: App {
 
 final class ConsoleDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        RemoteControlModel.shared.stop()
         if ConsoleModel.shared.prepareToQuit({ sender.reply(toApplicationShouldTerminate: true) }) {
             return .terminateLater
         }
         return .terminateNow
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !RemoteControlModel.shared.running }
 }
 
 struct ConsoleView: View {
     @ObservedObject var model: ConsoleModel
     @State private var importing = false
     @State private var showingGuide = false
+    @State private var showingRemote = false
     @State private var dragTarget = false
     @State private var scrubTime: Double?
     private let trackTypes = ["gpx", "kmz", "kml"].compactMap { UTType(filenameExtension: $0) } + [.xml]
@@ -43,6 +45,13 @@ struct ConsoleView: View {
         .sheet(isPresented: $showingGuide) {
             OnboardingView(firstLaunch: false) { showingGuide = false }
                 .frame(width: 620)
+        }
+        .sheet(isPresented: $showingRemote) { RemoteProfileView() }
+        .onOpenURL { url in
+            if url.scheme == "aconsole" { FriendActivation.shared.callback(url); return }
+            guard url.pathExtension.lowercased() == "acfriend" else { return }
+            RemoteProfileModel.shared.importFile(url)
+            showingRemote = true
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: trackTypes) { result in
             if case let .success(url) = result { open(url) }
@@ -74,6 +83,10 @@ struct ConsoleView: View {
 
             Button { showingGuide = true } label: {
                 Label("使用引导", systemImage: "questionmark.circle")
+            }
+
+            Button { showingRemote = true } label: {
+                Label("远程连接配置", systemImage: "network")
             }
 
             VStack(alignment: .leading, spacing: 9) {

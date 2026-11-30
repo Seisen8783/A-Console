@@ -4,6 +4,12 @@
 
 手机无需安装额外 App、越狱或开发者账号。本工具用于定位与轨迹的开发测试，其他 App 是否显示模拟位置取决于各自的处理方式。
 
+## macOS 远控开发预览
+
+macOS 新增加密好友配置导入/备份、生成与复制控制链接、本机手机画面和回放控制。真实界面短测使用 iOS 27.2；公网部署、iOS 26 的 WDA 准备及长时间验收尚未完成。详见[实施状态](docs/macOS-远控实施进度.md)和[自部署说明](cloudflare/README.md)。
+
+2.0.51 预览 DMG 约 117 MiB，超过 Gitee 的 100 MB 单文件限制，**Gitee 二进制镜像未完成**。当前稳定下载入口保持不变，不能将预览源码同步当作双端安装包发布完成。
+
 ## 一、下载 macOS & Windows 版本
 
 - **macOS 2.0.49** · [下载 macOS 安装包（DMG）](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.49/A-Console-2.0.49-macOS.dmg)

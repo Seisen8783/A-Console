@@ -91,6 +91,13 @@ MACOSX_DEPLOYMENT_TARGET="$macos_minimum" "$uv" --no-config pip install --python
     --python-platform "$uv_target" --no-python-downloads --link-mode copy --break-system-packages --strict \
     --require-hashes --requirements "$package_dir/bridge-requirements.txt"
 
+# Stage the pinned runtime and its licenses; verification fails closed before app signing.
+"$python" "$package_dir/Tools/prepare_remote_runtime.py" \
+    --target "macos-$(lipo -archs "$app/Contents/MacOS/UnRealConsole")" \
+    --destination "$app/Contents/Resources/remote"
+codesign --force --sign - "$app/Contents/Resources/remote/iphone-control"
+codesign --force --sign - "$app/Contents/Resources/remote/cloudflared"
+
 # Build the signed app with the current brand icon.
 icon_source="$repo_dir/tools/icon"
 iconset="$icon_source/build/AConsole.iconset"
@@ -133,6 +140,18 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$next_patch</string>
   <key>CFBundleIconFile</key><string>AConsole</string>
   $icon_name
+  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>A Console Activation</string><key>CFBundleURLSchemes</key><array><string>aconsole</string></array></dict></array>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>A Console Friend Configuration</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>com.unreal.console.acfriend</string></array>
+  </dict></array>
+  <key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>com.unreal.console.acfriend</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>acfriend</string></array></dict>
+  </dict></array>
   <key>LSMinimumSystemVersion</key><string>$macos_minimum</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
