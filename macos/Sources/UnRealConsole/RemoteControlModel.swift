@@ -30,7 +30,7 @@ final class RemoteControlModel: ObservableObject {
 
     func start() {
         guard !running else { return }
-        guard !RemoteProfileModel.shared.loading else { message = "正在读取加密配置，请先处理钥匙串提示后重试"; return }
+        guard !RemoteProfileModel.shared.loading else { message = "正在读取本机安全配置，请稍后重试"; return }
         let model = ConsoleModel.shared
         guard !model.deviceID.isEmpty else { message = "请先刷新并选择 USB iPhone"; return }
         guard let launcher = ConsoleModel.bridgeLauncher,
@@ -196,7 +196,7 @@ final class RemoteControlModel: ObservableObject {
         }
         let current = generation
         publicConnecting = true
-        message = "正在读取本机授权并配置专属隧道；如有钥匙串提示请在本机允许"
+        message = "正在验证本机授权并配置专属隧道"
         Task { [self] in
             defer { if generation == current { publicConnecting = false } }
             do {

@@ -10,14 +10,14 @@ struct SavedRemoteProfile: Identifiable {
 @MainActor
 final class RemoteProfileModel: ObservableObject {
     static let shared = RemoteProfileModel()
-    @Published private(set) var loading = true
+    @Published private(set) var loading = false
     @Published private(set) var name: String?
     @Published private(set) var message: String?
     @Published private(set) var profiles: [SavedRemoteProfile] = []
     @Published private(set) var selectedID = ""
     private(set) var invitation: FriendInvitation?
     private var records: [String: FriendInvitation] = [:]
-    private let codec = ProfileCodec(keys: KeychainProfileKeyStore())
+    private let codec = ProfileCodec(keys: HardwareProfileKeyStore())
     private let selectionKey = "remote-profile-selected-id"
     private var directory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -29,7 +29,10 @@ final class RemoteProfileModel: ObservableObject {
         defer { try? handle.close() }
         return try codec.decode(handle.read(upToCount: ProfileCodec.limit + 1) ?? Data())
     }
-    private init() {
+    private init() { reload() }
+    func reload() {
+        guard !loading else { return }
+        loading = true
         let root = directory, codec = codec
         Task {
             defer { loading = false }
@@ -51,10 +54,11 @@ final class RemoteProfileModel: ObservableObject {
                     }
                     return result
                 }.value
+                records = [:]; profiles = []
                 for (id, value) in found { records[id] = value; profiles.append(.init(id: id, name: value.displayName)) }
                 let saved = UserDefaults.standard.string(forKey: selectionKey) ?? ""
                 select(records[saved] == nil ? profiles.first?.id ?? "" : saved)
-            } catch { message = "无法读取本机加密配置，请检查钥匙串提示及文件权限" }
+            } catch { message = "旧版配置尚未迁移或本机文件无法读取；原文件已保留，本次未请求系统密码。" }
         }
     }
     func select(_ id: String) {
@@ -64,7 +68,7 @@ final class RemoteProfileModel: ObservableObject {
         UserDefaults.standard.set(id, forKey: selectionKey)
     }
     func importFile(_ url: URL) {
-        guard !loading else { message = "正在读取本机配置，请先处理钥匙串提示"; return }
+        guard !loading else { message = "正在读取本机配置，请稍候"; return }
         guard !RemoteControlModel.shared.running else { message = "请先停止远控，再导入或切换配置"; return }
         let codec = codec
         loading = true
@@ -87,7 +91,7 @@ final class RemoteProfileModel: ObservableObject {
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(id).path)
                 records[id] = value; profiles.append(.init(id: id, name: value.displayName)); select(id)
                 message = "配置已加密保存，请激活授权后在 Mac 上确认浏览器配对"
-            } catch { message = "导入失败：配置无效、版本不兼容或钥匙串未允许" }
+            } catch { message = "导入失败：配置无效、版本不兼容或旧密钥尚未迁移" }
         }
     }
     func chooseImport() {

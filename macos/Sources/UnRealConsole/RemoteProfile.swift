@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 
 /// Local import is deliberately separate from server activation.
@@ -30,7 +31,7 @@ enum ProfileError: LocalizedError {
         case .unsupported: return "不支持此配置文件版本。"
         case .invalid: return "配置文件无效或已损坏。"
         case .wrongMachine: return "无法解密此备份。请在导出它的 Mac 上恢复；密钥丢失时需要重新邀请。"
-        case .keychain: return "无法访问本机配置密钥，请检查钥匙串权限。"
+        case .keychain: return "无法读取本机安全配置。"
         case .oversized: return "配置文件超过 256 KB 限制。"
         }
     }
@@ -40,42 +41,28 @@ protocol ProfileKeyStore {
     func key() throws -> SymmetricKey
 }
 
-struct KeychainProfileKeyStore: ProfileKeyStore {
+struct HardwareProfileKeyStore: ProfileKeyStore {
     private let service: String
-    init(service: String = "com.unreal.console.remote-profile.v1") { self.service = service }
+    private let records: PrivateRecordStore
+    init(service: String = "com.unreal.console.remote-profile.v1", records: PrivateRecordStore = .shared) { self.service = service; self.records = records }
     private struct WrappedAgreement: Codable {
         let privateRepresentation: Data
         let peerPublicKey: Data
     }
     func key() throws -> SymmetricKey {
-        // Ad-hoc macOS apps cannot use the iOS-style Data Protection keychain (-34018).
-        // Store only a Secure Enclave wrapped key and public peer in the login keychain;
-        // derive AES on demand. Copying this item to another Mac cannot restore the hardware key.
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                  kSecAttrService as String: service,
-                                  kSecAttrAccount as String: "backup-agreement-v1"]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query.merging([
-            kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne
-        ]) { _, new in new } as CFDictionary, &result)
-        let record: WrappedAgreement
-        if status == errSecSuccess, let data = result as? Data {
-            record = try JSONDecoder().decode(WrappedAgreement.self, from: data)
-        } else {
-            guard status == errSecItemNotFound else { throw ProfileError.keychain(status) }
+        let authentication = LAContext(); authentication.interactionNotAllowed = true
+        let data = try records.loadOrCreate(service: service, account: "backup-agreement-v1") {
+            if let legacy = try SilentLegacyKeychain.load(service: service, account: "backup-agreement-v1") { return legacy }
             guard SecureEnclave.isAvailable else { throw ProfileError.invalid }
             var error: Unmanaged<CFError>?
             guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                                                                .privateKeyUsage, &error) else { throw ProfileError.invalid }
-            let hardware = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
+            let hardware = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access, authenticationContext: authentication)
             let peer = P256.KeyAgreement.PrivateKey().publicKey.x963Representation
-            record = WrappedAgreement(privateRepresentation: hardware.dataRepresentation, peerPublicKey: peer)
-            let add = query.merging([kSecValueData as String: try JSONEncoder().encode(record)]) { _, new in new }
-            let added = SecItemAdd(add as CFDictionary, nil)
-            if added == errSecDuplicateItem { return try self.key() }
-            guard added == errSecSuccess else { throw ProfileError.keychain(added) }
+            return try JSONEncoder().encode(WrappedAgreement(privateRepresentation: hardware.dataRepresentation, peerPublicKey: peer))
         }
-        let hardware = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: record.privateRepresentation)
+        let record = try JSONDecoder().decode(WrappedAgreement.self, from: data)
+        let hardware = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: record.privateRepresentation, authenticationContext: authentication)
         let peer = try P256.KeyAgreement.PublicKey(x963Representation: record.peerPublicKey)
         let secret = try hardware.sharedSecretFromKeyAgreement(with: peer)
         return secret.hkdfDerivedSymmetricKey(using: SHA256.self,

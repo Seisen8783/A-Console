@@ -1,57 +1,9 @@
 import AppKit
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 
-enum RemoteSecrets {
-    static func load(_ name: String) throws -> Data? {
-        var value: CFTypeRef?
-        let status = SecItemCopyMatching([kSecClass: kSecClassGenericPassword,
-            kSecAttrService: "com.unreal.console.friend-service", kSecAttrAccount: name,
-            kSecReturnData: true] as CFDictionary, &value)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw ProfileError.keychain(status) }
-        return value as? Data
-    }
-    static func save(_ name: String, _ data: Data) throws {
-        let query = [kSecClass: kSecClassGenericPassword, kSecAttrService: "com.unreal.console.friend-service",
-                     kSecAttrAccount: name] as CFDictionary
-        let updated = SecItemUpdate(query, [kSecValueData: data] as CFDictionary)
-        if updated == errSecSuccess { return }
-        guard updated == errSecItemNotFound else { throw ProfileError.keychain(updated) }
-        let result = SecItemAdd([kSecClass: kSecClassGenericPassword,
-            kSecAttrService: "com.unreal.console.friend-service", kSecAttrAccount: name,
-            kSecValueData: data] as CFDictionary, nil)
-        guard result == errSecSuccess else { throw ProfileError.keychain(result) }
-    }
-}
-
-private extension Data {
-    var urlBase64: String { base64EncodedString().replacingOccurrences(of: "+", with: "-")
-        .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
-}
-
-struct MacDeviceIdentity {
-    private let key: SecureEnclave.P256.Signing.PrivateKey
-    init() throws {
-        guard SecureEnclave.isAvailable else { throw ProfileError.invalid }
-        if let saved = try RemoteSecrets.load("device-identity-v1") {
-            key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: saved)
-        } else {
-            var accessError: Unmanaged<CFError>?
-            guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                                                               .privateKeyUsage, &accessError) else { throw ProfileError.invalid }
-            key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
-            try RemoteSecrets.save("device-identity-v1", key.dataRepresentation)
-        }
-    }
-    var publicJWK: [String: String] {
-        let bytes = key.publicKey.x963Representation
-        return ["kty": "EC", "crv": "P-256", "x": bytes.subdata(in: 1..<33).urlBase64,
-                "y": bytes.subdata(in: 33..<65).urlBase64]
-    }
-    func sign(_ text: String) throws -> String { try key.signature(for: Data(text.utf8)).rawRepresentation.urlBase64 }
-}
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -84,18 +36,18 @@ final class FriendActivation: ObservableObject {
     func hasGrant(_ invitation: FriendInvitation) -> Bool { knownGrants.contains(account(invitation)) }
     func refresh(_ invitation: FriendInvitation?) async {
         guard let invitation else { return }
-        if !hasGrant(invitation) { status = "正在读取本机授权；如有钥匙串提示请在本机允许" }
+        if !hasGrant(invitation) { status = "正在读取本机授权" }
         do {
             if let data = try await DeviceIdentityVault.shared.load(account(invitation)),
                (try? JSONDecoder().decode(Grant.self, from: data)) != nil {
                 knownGrants.insert(account(invitation))
                 status = "已绑定此 Mac"
             }
-        } catch { status = "无法读取授权，请检查钥匙串提示" }
+        } catch { status = "旧版授权尚未迁移，原记录已保留" }
     }
     func begin(_ invitation: FriendInvitation) {
         guard !activating else { return }
-        activating = true; status = "正在读取本机身份并激活；如有钥匙串提示请在本机允许"
+        activating = true; status = "正在验证本机身份并激活"
         Task {
             defer { activating = false }
             do {

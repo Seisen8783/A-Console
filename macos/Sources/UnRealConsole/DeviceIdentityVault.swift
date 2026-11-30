@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import CryptoKit
 
-/// Serial background access and in-process caching keep keychain reads out of view rendering.
+/// Serial background access and in-process caching keep private record reads out of view rendering.
 actor DeviceIdentityVault {
     static let shared = DeviceIdentityVault()
     private var cachedIdentity: MacDeviceIdentity?
@@ -12,7 +12,7 @@ actor DeviceIdentityVault {
         if let cachedIdentity { return cachedIdentity }
         let identity = try MacDeviceIdentity()
         cachedIdentity = identity
-        // Public key only; the Secure Enclave private key never leaves the hardware/keychain.
+        // Public key only; the Secure Enclave private key never leaves the hardware.
         let publicJSON = String(decoding: try JSONSerialization.data(withJSONObject: identity.publicJWK), as: UTF8.self)
         UserDefaults.standard.set(publicJSON, forKey: "remote-admin-public-jwk")
         return identity
@@ -41,7 +41,7 @@ final class FriendAdministration: ObservableObject {
               parts.host != nil, parts.user == nil, parts.password == nil else { status = "请先填写管理员 CF 配置"; return }
         parts.path = ""; parts.query = nil; parts.fragment = nil
         guard let origin = parts.url else { return }
-        busy = true; status = "正在读取本机管理员身份；如有钥匙串提示请在本机允许"
+        busy = true; status = "正在读取本机管理员身份"
         Task {
             defer { busy = false }
             do {

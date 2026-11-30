@@ -39,7 +39,7 @@ struct RemoteProfileView: View {
                     ForEach(profile.profiles) { Text($0.name).tag($0.id) }
                 }.disabled(control.running)
             }
-            Text(profile.loading ? "正在读取加密配置；如有钥匙串提示请在本机允许" : (profile.name ?? "未导入配置")).font(.headline)
+            Text(profile.loading ? "正在读取本机安全配置" : (profile.name ?? "未导入配置")).font(.headline)
             Text(profile.name == nil ? "管理员可先填写 CF 配置；使用远控前请导入好友邀请。" : (profile.invitation.map { activation.hasGrant($0) } == true ? "已绑定本机" : "待服务端验证 · 未激活"))
                 .foregroundStyle(.secondary)
             HStack {
@@ -49,7 +49,7 @@ struct RemoteProfileView: View {
                 Button("导出加密备份") { profile.exportBackup() }.disabled(profile.name == nil)
                 Button("删除本机配置", role: .destructive) { profile.remove() }.disabled(profile.name == nil || control.running)
             }
-            Text("备份使用本机钥匙串密钥加密，只能在保留该密钥的原 Mac 上恢复。")
+            Text("备份使用本机硬件密钥加密，只能在保留本机私有存储的原 Mac 上恢复。")
                 .font(.caption).foregroundStyle(.secondary)
             Text("管理员通过这台 Mac 管理邀请。好友导入后直接激活，随身设备打开网页并在 Mac 确认配对，无需邮箱验证码。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -107,6 +107,13 @@ struct RemoteProfileView: View {
                         }
                     }
                 }
+            }
+            if !control.running && !profile.loading {
+                HStack {
+                    Button("重新读取配置") { profile.reload() }
+                }
+                Text("安全配置保存在本机私有存储中，不自动请求钥匙串密码。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let message = profile.message { Text(message).font(.callout).textSelection(.enabled) }
         }
