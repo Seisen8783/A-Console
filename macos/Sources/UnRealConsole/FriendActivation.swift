@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import Security
 
-private enum RemoteSecrets {
+enum RemoteSecrets {
     static func load(_ name: String) throws -> Data? {
         var value: CFTypeRef?
         let status = SecItemCopyMatching([kSecClass: kSecClassGenericPassword,
@@ -63,6 +63,8 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 final class FriendActivation: ObservableObject {
     static let shared = FriendActivation()
     @Published private(set) var status = "未激活"
+    @Published private(set) var activating = false
+    @Published private(set) var knownGrants: Set<String> = []
     private struct Pending {
         let invitation: FriendInvitation
         let verifier: String
@@ -79,27 +81,48 @@ final class FriendActivation: ObservableObject {
         "grant-" + SHA256.hash(data: Data(invitation.sealedInvitation.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     func cancel() { pending = nil; status = "未激活" }
-    func hasGrant(_ invitation: FriendInvitation) -> Bool {
-        guard let data = try? RemoteSecrets.load(account(invitation)) else { return false }
-        return (try? JSONDecoder().decode(Grant.self, from: data)) != nil
+    func hasGrant(_ invitation: FriendInvitation) -> Bool { knownGrants.contains(account(invitation)) }
+    func refresh(_ invitation: FriendInvitation?) async {
+        guard let invitation else { return }
+        if !hasGrant(invitation) { status = "正在读取本机授权；如有钥匙串提示请在本机允许" }
+        do {
+            if let data = try await DeviceIdentityVault.shared.load(account(invitation)),
+               (try? JSONDecoder().decode(Grant.self, from: data)) != nil {
+                knownGrants.insert(account(invitation))
+                status = "已绑定此 Mac"
+            }
+        } catch { status = "无法读取授权，请检查钥匙串提示" }
     }
     func begin(_ invitation: FriendInvitation) {
-        do {
-            try invitation.validate()
-            if hasGrant(invitation) { status = "已绑定此 Mac；公网连接待配置"; return }
-            let identity = try MacDeviceIdentity(), verifier = random(), state = random()
-            let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).urlBase64
-            let jwk = try JSONSerialization.data(withJSONObject: identity.publicJWK)
-            var fragment = URLComponents()
-            fragment.queryItems = [URLQueryItem(name: "invitation", value: invitation.sealedInvitation),
-                URLQueryItem(name: "challenge", value: challenge), URLQueryItem(name: "state", value: state),
-                URLQueryItem(name: "publicKey", value: String(decoding: jwk, as: UTF8.self))]
-            var url = URLComponents(url: invitation.enrollmentURL, resolvingAgainstBaseURL: false)!
-            url.percentEncodedFragment = fragment.percentEncodedQuery
-            pending = Pending(invitation: invitation, verifier: verifier, state: state, expires: Date().addingTimeInterval(300))
-            guard let address = url.url, NSWorkspace.shared.open(address) else { throw ProfileError.invalid }
-            status = "请在浏览器用受邀邮箱登录，完成后返回 A Console"
-        } catch { pending = nil; status = "无法准备激活，请检查配置文件及本机钥匙串权限" }
+        guard !activating else { return }
+        activating = true; status = "正在读取本机身份并激活；如有钥匙串提示请在本机允许"
+        Task {
+            defer { activating = false }
+            do {
+                try invitation.validate()
+                let identity = try await DeviceIdentityVault.shared.identity()
+                let timestamp = Int(Date().timeIntervalSince1970), nonce = random()
+                let hash = Data(SHA256.hash(data: Data(invitation.sealedInvitation.utf8))).urlBase64
+                var origin = URLComponents(url: invitation.enrollmentURL, resolvingAgainstBaseURL: false)!
+                origin.path = ""; origin.query = nil; origin.fragment = nil
+                let base = origin.url!
+                var request = URLRequest(url: base.appendingPathComponent("v2/activate"))
+                request.httpMethod = "POST"; request.timeoutInterval = 30
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: ["invitation": invitation.sealedInvitation,
+                    "publicKey": identity.publicJWK, "timestamp": timestamp, "nonce": nonce,
+                    "signature": identity.sign("aconsole.activate.v2.\(hash).\(timestamp).\(nonce)")])
+                let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+                defer { session.invalidateAndCancel() }
+                let (data, response) = try await session.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 16384,
+                      let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = result["id"] as? String, UUID(uuidString: id) != nil,
+                      result["state"] as? String == "bound" else { throw ProfileError.invalid }
+                try await DeviceIdentityVault.shared.save(account(invitation), JSONEncoder().encode(Grant(id: id, origin: base)))
+                knownGrants.insert(account(invitation)); status = "已绑定此 Mac，无需邮箱验证码"
+            } catch { status = "激活未完成，请检查邀请有效期、是否已绑定其他 Mac，以及网络连接" }
+        }
     }
     func callback(_ url: URL) {
         guard url.scheme == "aconsole", url.host == "activate", let p = pending,
@@ -114,7 +137,7 @@ final class FriendActivation: ObservableObject {
         status = "正在验证 Mac 绑定"
         Task {
             do {
-                let identity = try MacDeviceIdentity()
+                let identity = try await DeviceIdentityVault.shared.identity()
                 var origin = URLComponents(url: p.invitation.enrollmentURL, resolvingAgainstBaseURL: false)!
                 origin.path = ""; origin.query = nil; origin.fragment = nil
                 let base = origin.url!
@@ -131,7 +154,8 @@ final class FriendActivation: ObservableObject {
                       data.count < 16384,
                       let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       result["id"] as? String == id, result["state"] as? String == "bound" else { throw ProfileError.invalid }
-                try RemoteSecrets.save(account(p.invitation), JSONEncoder().encode(Grant(id: id, origin: base)))
+                try await DeviceIdentityVault.shared.save(account(p.invitation), JSONEncoder().encode(Grant(id: id, origin: base)))
+                knownGrants.insert(account(p.invitation))
                 status = "已绑定此 Mac；公网连接待配置"
             } catch { status = "激活未完成。请确认网络、受邀邮箱与服务端授权状态" }
         }
@@ -140,8 +164,9 @@ final class FriendActivation: ObservableObject {
 
 struct RemoteRuntimeConfiguration: Decodable {
     let publicOrigin: URL
-    let accessAud: String
-    let accessTeamDomain: String
+    let authMode: String?
+    let accessAud: String?
+    let accessTeamDomain: String?
     let email: String
     let tunnelToken: String
     let leaseExpires: Double
@@ -149,8 +174,8 @@ struct RemoteRuntimeConfiguration: Decodable {
         guard publicOrigin.scheme == "https", publicOrigin.host != nil, publicOrigin.port == nil,
               publicOrigin.user == nil, publicOrigin.password == nil, publicOrigin.query == nil,
               publicOrigin.fragment == nil, publicOrigin.path.isEmpty || publicOrigin.path == "/",
-              accessTeamDomain.range(of: "^[a-z0-9-]+\\.cloudflareaccess\\.com$", options: .regularExpression) != nil,
-              !accessAud.isEmpty, accessAud.count <= 256, !email.isEmpty,
+              (authMode == "pairing" || (authMode == nil && (accessTeamDomain ?? "").range(of: "^[a-z0-9-]+\\.cloudflareaccess\\.com$", options: .regularExpression) != nil && !(accessAud ?? "").isEmpty)),
+              (accessAud ?? "").count <= 256, !email.isEmpty,
               !tunnelToken.isEmpty, tunnelToken.count < 16384,
               leaseExpires > Date().timeIntervalSince1970, leaseExpires <= Date().timeIntervalSince1970 + 330
         else { throw ProfileError.invalid }
@@ -159,8 +184,9 @@ struct RemoteRuntimeConfiguration: Decodable {
 
 extension FriendActivation {
     func runtime(for invitation: FriendInvitation, port: Int) async throws -> RemoteRuntimeConfiguration {
-        guard let stored = try RemoteSecrets.load(account(invitation)) else { throw ProfileError.invalid }
-        let grant = try JSONDecoder().decode(Grant.self, from: stored), identity = try MacDeviceIdentity()
+        guard let stored = try await DeviceIdentityVault.shared.load(account(invitation)) else { throw ProfileError.invalid }
+        let grant = try JSONDecoder().decode(Grant.self, from: stored)
+        let identity = try await DeviceIdentityVault.shared.identity()
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         func post(_ path: String, _ body: [String: Any]) async throws -> Data {

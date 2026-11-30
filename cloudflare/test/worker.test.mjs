@@ -39,6 +39,7 @@ async function setup() {
   const jwk = await crypto.subtle.exportKey("jwk", rsa.publicKey);
   jwk.kid = "test-key";
   const env = {
+    ALLOW_LEGACY_ACCESS: "1",
     SERVICE_ORIGIN: "https://service.example.invalid",
     ACCESS_TEAM_DOMAIN: "test.cloudflareaccess.com",
     ACCESS_AUD: "control-app",
@@ -135,13 +136,14 @@ async function setup() {
     else throw Error("Unexpected API call " + method + " " + url);
     return Response.json({ success: true, result });
   };
-  async function call(path, body, email) {
+  async function call(path, body, email, extra = {}) {
     const headers = {};
     if (body) {
       headers["Content-Type"] = "application/json";
       headers.Origin = env.SERVICE_ORIGIN;
     }
     if (email) headers["Cf-Access-Jwt-Assertion"] = await jwt(email);
+    Object.assign(headers, extra);
     return worker.fetch(
       new Request(env.SERVICE_ORIGIN + path, {
         method: body ? "POST" : "GET",
@@ -259,14 +261,21 @@ test("complete admin export, friend activation, bound runtime and revocation", a
     });
     assert.equal(runtime.status, 200);
     const value = await runtime.json();
-    assert.equal(value.publicOrigin, `https://mac-${id}.web.service.example.invalid`);
-    assert.equal(f.getIngress().config.ingress[0].hostname, new URL(value.publicOrigin).hostname);
+    assert.equal(
+      value.publicOrigin,
+      `https://mac-${id}.web.service.example.invalid`,
+    );
+    assert.equal(
+      f.getIngress().config.ingress[0].hostname,
+      new URL(value.publicOrigin).hostname,
+    );
     assert.equal(value.tunnelToken, "fake-scoped-run-token");
     assert.equal(value.email, "friend@example.invalid");
     const paths = f.calls.map((x) => x[1]);
-    assert(
-      paths.findIndex((x) => x.endsWith("/policies")) <
-        paths.findIndex((x) => x.endsWith("/dns_records")),
+    assert.equal(value.authMode, "pairing");
+    assert.equal(
+      paths.some((x) => x.includes("/access/apps")),
+      false,
     );
     assert.equal(
       (
@@ -299,12 +308,129 @@ test("complete admin export, friend activation, bound runtime and revocation", a
 test("forged Access email headers alone do not grant administrator access", async () => {
   const f = await setup();
   try {
-    const req = new Request(f.env.SERVICE_ORIGIN + "/admin", {
-      headers: {
-        "Cf-Access-Authenticated-User-Email": "owner@example.invalid",
+    const req = new Request(
+      f.env.SERVICE_ORIGIN + "/v1/admin/grants/" + crypto.randomUUID(),
+      {
+        headers: {
+          "Cf-Access-Authenticated-User-Email": "owner@example.invalid",
+        },
       },
-    });
+    );
     assert.equal((await worker.fetch(req, f.env)).status, 403);
+  } finally {
+    f.restore();
+  }
+});
+
+test("no-email administrator ticket and direct Mac activation reject replay and other Macs", async () => {
+  const f = await setup();
+  delete f.env.ALLOW_LEGACY_ACCESS;
+  try {
+    const owner = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    f.env.ADMIN_PUBLIC_JWK = JSON.stringify(
+      await crypto.subtle.exportKey("jwk", owner.publicKey),
+    );
+    assert.equal(
+      (
+        await f.call(
+          "/v1/admin/invitations",
+          { email: "x@example.invalid" },
+          "owner@example.invalid",
+        )
+      ).status,
+      403,
+    );
+    const timestamp = Math.floor(Date.now() / 1000),
+      nonce = random(),
+      proof = {
+        timestamp,
+        nonce,
+        signature: await sign(
+          owner.privateKey,
+          `aconsole.admin.v1.${timestamp}.${nonce}`,
+        ),
+      };
+    const ticketResponse = await f.call("/v2/admin/session", proof);
+    assert.equal(ticketResponse.status, 200);
+    const { ticket } = await ticketResponse.json();
+    assert.equal((await f.call("/v2/admin/session", proof)).status, 403);
+    const redeemed = await f.call("/v2/admin/redeem", { ticket });
+    assert.equal(redeemed.status, 200);
+    const cookie = redeemed.headers.get("Set-Cookie");
+    assert.match(cookie, /Secure; HttpOnly; SameSite=Strict/);
+    assert.equal((await f.call("/v2/admin/redeem", { ticket })).status, 403);
+    const issued = await f.call(
+      "/v1/admin/invitations",
+      { email: "friend@example.invalid" },
+      null,
+      { Cookie: cookie.split(";")[0] },
+    );
+    assert.equal(issued.status, 200);
+    const invitation = (await issued.json()).file;
+    const mac = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    async function activate(key) {
+      const n = random(),
+        t = Math.floor(Date.now() / 1000);
+      return f.call("/v2/activate", {
+        invitation: invitation.sealedInvitation,
+        publicKey: await crypto.subtle.exportKey("jwk", key.publicKey),
+        timestamp: t,
+        nonce: n,
+        signature: await sign(
+          key.privateKey,
+          `aconsole.activate.v2.${await digest(invitation.sealedInvitation)}.${t}.${n}`,
+        ),
+      });
+    }
+    const bound = await activate(mac);
+    assert.equal(bound.status, 200);
+    const id = (await bound.json()).id;
+    assert.equal(
+      (await activate(mac)).status,
+      200,
+      "same Mac recovers lost response",
+    );
+    delete f.env.ADMIN_PUBLIC_JWK;
+    f.env.ADMIN_GRANT_ID = id;
+    const migrationNonce = random(),
+      migrationTime = Math.floor(Date.now() / 1000);
+    assert.equal(
+      (
+        await f.call("/v2/admin/session", {
+          timestamp: migrationTime,
+          nonce: migrationNonce,
+          signature: await sign(
+            mac.privateKey,
+            `aconsole.admin.v1.${migrationTime}.${migrationNonce}`,
+          ),
+        })
+      ).status,
+      200,
+      "registered bound Mac can bootstrap administrator without email",
+    );
+    const stranger = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    assert.equal((await activate(stranger)).status, 403);
+    assert.equal(
+      (
+        await f.call(`/v1/admin/grants/${id}/revoke`, {}, null, {
+          Cookie: cookie.split(";")[0],
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await activate(mac)).status, 403);
   } finally {
     f.restore();
   }

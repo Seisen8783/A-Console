@@ -6,7 +6,6 @@ final class CloudflareSetupTests: XCTestCase {
     private func input() -> CloudflareSetup {
         CloudflareSetup(serviceOrigin: "https://service.example.com/", accountID: String(repeating: "a", count: 32),
             zoneID: String(repeating: "b", count: 32), remoteDomain: "example.com",
-            accessTeam: "test.cloudflareaccess.com", accessAudience: String(repeating: "c", count: 64),
             adminEmails: " Admin@example.com ", deploymentToken: "private-deployment-token")
     }
 
@@ -45,7 +44,7 @@ final class CloudflareSetupTests: XCTestCase {
         let server = Server(names: ["CF_API_TOKEN", "INVITE_AES_KEY", "SIGNING_PRIVATE_JWK"])
         try await CloudflareSetupClient(transport: { try await server.send($0) }).save(input())
         let requests = await server.requests, bodies = try await server.bodies()
-        XCTAssertEqual(requests.count, 8)
+        XCTAssertEqual(requests.count, 6)
         XCTAssertTrue(requests.allSatisfy { $0.url?.host == "api.cloudflare.com" })
         let values = Dictionary(uniqueKeysWithValues: bodies.map { ($0["name"]!, $0["text"]!) })
         XCTAssertEqual(values["SERVICE_ORIGIN"], "https://service.example.com")

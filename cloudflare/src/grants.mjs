@@ -30,6 +30,30 @@ export class GrantStore {
       if (op === "inspect")
         return { id: g.id, email: g.email, state: g.state, expires: g.expires };
       if (g.state === "revoked") throw Error("Unauthorized");
+      if (op === "bound-key") {
+        if (g.state !== "bound") throw Error("Not bound");
+        return { key: g.key };
+      }
+      if (op === "bind") {
+        if (g.state === "bound") {
+          if (g.key.x !== b.publicKey.x || g.key.y !== b.publicKey.y)
+            throw Error("Another Mac owns this grant");
+          return { id: g.id, state: "bound" };
+        }
+        if (
+          g.state !== "issued" ||
+          g.expires <= now ||
+          g.email !== b.email ||
+          g.secretHash !== (await digest(b.secret))
+        )
+          throw Error("Invalid invitation");
+        g.state = "bound";
+        g.key = b.publicKey;
+        delete g.secretHash;
+        delete g.pending;
+        await tx.put("grant", g);
+        return { id: g.id, state: "bound" };
+      }
       if (op === "authorize") {
         if (
           g.state !== "issued" ||

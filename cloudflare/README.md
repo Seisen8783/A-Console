@@ -1,55 +1,39 @@
 # A Console 好友远控服务
 
-配套 macOS 客户端的自托管授权服务。源码和安装包没有内置任何实际服务配置。
+2.0.55 起使用 **Mac 确认浏览器配对**，管理员入口和邀请激活均不依赖 Access 邮件验证码。Cloudflare 负责 Worker、HTTPS、DNS 与 Tunnel。源码和安装包不内置实际账号、域名或服务端密钥。
 
-## 已实现
+## 使用流程
 
-- 管理员 `/admin` 导出 `.acfriend` 加密邀请，72 小时有效。
-- Cloudflare Access JWT 校验；不信任单独的邮箱请求头。
-- 指定邮箱 + PKCE + P-256 Mac 签名领取邀请，SQLite Durable Object 原子绑定。
-- Mac 签名挑战与不可重放的短期租约；每台 Mac 创建独立 Access 应用、Tunnel 和 DNS。
-- 先设置 Access 保护再配置 DNS；拒绝覆盖其他应用或冲突 DNS。
-- 撤销后将 Tunnel ingress 改为 404 并断开已有连接，拒绝授权续期。
-- 管理密钥只留在 Worker Secrets；客户端仅领取本机 Tunnel 运行令牌。
+1. 管理员从 Mac 应用“管理好友”打开网页。Mac 以硬件设备密钥签名，Worker 验证登记的管理员公钥，签发一次性、60 秒有效的管理票据。
+2. 浏览器用票据换取八小时管理员会话；票据只能使用一次，并从地址栏移除。会话通过 Secure、HttpOnly、SameSite=Strict Cookie 传递，服务端只保存摘要。
+3. 管理员导出 72 小时有效的 `.acfriend` 邀请。邮箱仅作好友备注，不再证明邮箱归属；邀请本身是授权凭证，应只交给对应好友。
+4. 好友导入邀请，直接点击激活。服务器验证邀请和 Mac 签名，原子绑定首台 Mac；同一 Mac 可重试恢复，另一台 Mac 不能冒领。已有加密配置和硬件绑定保留。
+5. 启动远控并生成公网链接，随身设备扫码、请求配对。核对两端配对码后，在 Mac 明确允许。未经允许的浏览器只能看配对页，不能看手机画面或发送控制命令。
+6. 浏览器设备密钥保存在本站 IndexedDB，私钥不可导出。Mac 保存公钥、浏览器名称和授权期限，记住 30 天；会话最多八小时。服务重启后可用已记住的浏览器密钥重新连接，无需再次批准。
+7. Mac“已配对浏览器”可以撤销授权，既有会话随后也会被拒绝。关闭浏览器不会停止定位回放。
 
 ## 自部署
 
-需要 Cloudflare 账号、托管域名、已配置的 Access 身份提供方，以及专用 API Token。
-Token 仅授权指定账号的 **Cloudflare Tunnel: Edit、Access Apps and Policies: Edit**，以及指定 Zone 的 **DNS: Edit**；不要使用 Global API Key。
+- 先部署仓库默认配置：`npm ci`、`npm test`、`npx wrangler deploy`。默认 `workers_dev: false`，没有公开路由。
+- 运行 `node initialize-worker-secrets.mjs`，在内存生成缺失的邀请 AES/ES256 密钥并直接上传 Worker Secrets；重复运行不会覆盖旧密钥。
+- 在 Mac 应用“填写配置”中填写 Worker、服务 HTTPS 地址、Account ID、Zone ID、设备域名后缀和管理员邮箱备注。部署 Token 仅用于本次提交，需要该账号的 Workers Scripts 编辑权限，不在本机或 Worker 中保存。
+- 服务运行 Token 仅授权指定账号 **Cloudflare Tunnel: Edit** 和指定 Zone **DNS: Edit**，写入 Worker Secrets；不再需要 Access 管理权限。
+- Mac 提交时登记 `ADMIN_PUBLIC_JWK`（仅硬件身份公钥）为管理员凭据。原站需要此公钥验证管理员签名。迁移现有部署也可由 CF 账号管理员在 Secrets 设置 `ADMIN_GRANT_ID`，引用已确认绑定的本人 Mac 授权；未登记管理员身份时，管理接口拒绝访问。
+- 实际配置和密钥直接存入 Worker Secrets，不生成 `secrets.json`、`.env` 或 `.dev.vars`，不放进命令行参数、仓库或安装包。
+- 使用不含密钥的私有 Wrangler 配置绑定 Custom Domain。确认证书覆盖设备域名后缀的通配符；例如后缀 `web.service.example.com` 生成 `mac-<编号>.web.service.example.com`，Zone ID 仍对应实际 DNS Zone。
 
-1. `npm ci`，随后 `npm test`。
-2. 在 Cloudflare Access 配置服务域名的登录保护，记录 Team domain 和应用 AUD。管理员和好友需要可验证邮箱的登录方法，推荐启用 One-time PIN。
-3. 仅对 `/v1/exchange`、`/v1/challenge`、`/v1/refresh` 三个精确机器接口设置 Access Bypass；它们自行校验一次性授权或 Mac 密钥证明。不能对整个服务设置 Bypass。
-4. 先部署未开放路由的 Worker，然后运行 `node initialize-worker-secrets.mjs`。工具在内存中生成缺失的 `INVITE_AES_KEY` 和 `SIGNING_PRIVATE_JWK`，通过标准输入直接写入 Worker Secrets，不生成本地密钥文件；已有密钥会保留。
-5. 在 Cloudflare 控制台该 Worker 的 Settings → Variables and Secrets 中，把以下字段设为 **Secret**：
+服务端运行时字段：`SERVICE_ORIGIN`、`CF_ACCOUNT_ID`、`CF_ZONE_ID`、`REMOTE_ZONE_DOMAIN`、`CF_API_TOKEN`、`ADMIN_EMAILS`、`INVITE_AES_KEY`、`SIGNING_PRIVATE_JWK`，以及 `ADMIN_PUBLIC_JWK` 或迁移用的 `ADMIN_GRANT_ID`。`ADMIN_EMAILS` 作为管理界面的身份备注使用，不是无需密钥即可获得管理员权限的白名单。
 
-   | 字段 | 内容 |
-   | --- | --- |
-   | `SERVICE_ORIGIN` | 服务 HTTPS origin，无末尾斜线 |
-   | `ACCESS_TEAM_DOMAIN` | Access 的 `*.cloudflareaccess.com` 域名 |
-   | `ACCESS_AUD` | 服务 Access 应用 AUD |
-   | `ADMIN_EMAILS` | 管理员邮箱，逗号分隔 |
-   | `CF_API_TOKEN` | 上述最小权限专用令牌 |
-   | `CF_ACCOUNT_ID`、`CF_ZONE_ID` | 自己的账号、Zone 编号 |
-   | `REMOTE_ZONE_DOMAIN` | 好友设备使用的域名后缀，需属于该 Zone |
+## 从 Access 版本迁移
 
-   也可以通过 Cloudflare API 直接写入 Worker Secrets。不要生成 `secrets.json`、`.env` 或 `.dev.vars` 来保存实际密钥，不要把密钥放进命令行参数、仓库或安装包。轮换邀请密钥会使旧的未领取邀请失效。
+先升级 Mac、部署新版 Worker，并通过未配对拒绝访问、Mac 批准和撤销测试，再取消本服务及设备子域名原有 Access 验证。不能在旧版原站仍运行时直接取消 Access。
 
-6. 使用不包含密钥的本地私有 Wrangler 配置将 Worker 绑定到服务 Custom Domain；当前仓库默认 `workers_dev: false`。先完成 Access 保护，再开放公开路由，不要把自己的 account、域名和路由配置提交到公共仓库。
-7. 部署后先验证未登录请求被拒绝，再邀请好友。
-8. 管理员打开 `/admin`，填写好友邮箱并导出文件。好友导入 Mac 客户端，点击“激活好友授权”，在浏览器完成登录，返回应用完成 Mac 绑定。
-9. 启动本机远控，再启用公网远控。客户端每 60 秒刷新最多 5 分钟的租约；授权不可用时公网入口到期关闭，本地回放继续。
+旧的 Access AUD/Team 字段不再是新配置的必填项。新程序保留旧 Access 响应的拒绝或兼容验证能力，生产环境不启用 `ALLOW_LEGACY_ACCESS`。浏览器授权由原站配对会话决定，不能以单独邮箱请求头或旧 Access Cookie 获得权限。
 
-域名和授权必须属于部署者自己的 Cloudflare 账号。开放源码不授予任何人使用原作者账号资源的权限。
+Cloudflare 的服务端授权仍有最长五分钟租约，Mac 每 60 秒续期。云端授权撤销后停止续期；原站租约到期拒绝访问，Mac 本地回放继续。邮箱、会话或配对 Cookie 均不包含 CF 管理 Token；客户端只领取本机 Tunnel 的运行令牌。
 
-## 验证范围
+## 验证与限制
 
-`npm test` 包含密码学、并发领取、跨 Mac 冒领、错误邮箱、重放、撤销、管理权限、资源创建次序，以及 Workers 本地运行时测试。外部 Cloudflare API 的端到端测试使用模拟响应；真实 DNS、Access、Tunnel 和蜂窝网络仍须部署后验收。
+测试覆盖真实 Workers/SQLite Durable Object 运行时、管理员签名/票据重放、邀请篡改、跨 Mac 冒领、同 Mac 激活恢复、浏览器批准/拒绝/撤销、跨手机隔离、会话与云端租约过期，以及错误来源和限流。模拟 API 与本地运行时测试不代替真实公网和蜂窝网络验收。
 
-Client 和服务端都不提供查看配置原文的入口。邀请文件只保留必要引导地址，其余邀请内容加密签名；这不意味着能隐藏实际网络目的地，或阻止已授权好友主动做代理。
-
-## 域名层级与邮箱登录排查
-
-`REMOTE_ZONE_DOMAIN` 是远控链接的后缀，不必是 Zone 根域；例如填 `web.service.example.com`，生成 `mac-<授权编号>.web.service.example.com`。Zone ID 仍填写拥有它的实际 DNS Zone。上线前确认边缘证书覆盖 `*.web.service.example.com`；普通根域 Universal SSL 不覆盖此层级。修改后缀时，已有授权对应的 Access 应用域名也需迁移，不能仅修改 Secrets 而保留旧应用域名。
-
-管理/激活入口的 Allow 策略应明确选择已配置的 One-time PIN 登录提供方（Login Methods），而不是把 Everyone 当成邮箱验证码匹配规则。单台 Mac 的控制入口仍限制为受邀邮箱。Cloudflare 在邮箱不匹配策略时也可能显示验证码已发送；页面提示不能证明邮件投递。排查时同时检查 Allow 策略、OTP 登录方式及邮件垃圾箱；频繁重发会使旧验证码失效。
+安装包仍为临时签名，升级后首次读取旧钥匙串项目可能需要在本机允许；已将读取移至后台，并在进程内缓存，界面渲染不再重复读取钥匙串。管理员、CF 所有者仍可通过其管理权限变更授权；本方案不声称防止已授权用户主动转发控制。

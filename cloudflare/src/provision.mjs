@@ -46,55 +46,8 @@ export async function provision(env, g, port, stored, save, fetcher = fetch) {
     base = `accounts/${env.CF_ACCOUNT_ID}`,
     name = `A Console ${g.id}`,
     hostname = `mac-${g.id}.${env.REMOTE_ZONE_DOMAIN}`;
-  // Protect the hostname before creating DNS or a tunnel route.
-  if (!resources.appId) {
-    const apps = await list(env, `${base}/access/apps`, fetcher),
-      existing = apps.find((a) => a.domain === hostname);
-    if (existing && existing.name !== name)
-      throw Error("Hostname belongs to another application");
-    const app =
-      existing ||
-      (await cf(
-        env,
-        `${base}/access/apps`,
-        "POST",
-        { name, type: "self_hosted", domain: hostname, session_duration: "8h" },
-        fetcher,
-      ));
-    if (!app.id || !app.aud) throw Error("Missing Access application identity");
-    resources.appId = app.id;
-    resources.aud = app.aud;
-    await save(resources);
-  }
-  const policies = await list(
-      env,
-      `${base}/access/apps/${resources.appId}/policies`,
-      fetcher,
-    ),
-    policy = policies.find((p) => p.name === "friend-owner");
-  if (policies.some((p) => p.name !== "friend-owner"))
-    throw Error("Unexpected Access policy");
-  const policyBody = {
-    name: "friend-owner",
-    decision: "allow",
-    include: [{ email: { email: g.email } }],
-    precedence: 1,
-  };
-  if (!policy)
-    await cf(
-      env,
-      `${base}/access/apps/${resources.appId}/policies`,
-      "POST",
-      policyBody,
-      fetcher,
-    );
-  // An unexpected additional policy could open the phone to other identities. Refuse instead of deleting it.
-  else if (
-    policy.decision !== "allow" ||
-    JSON.stringify(policy.include) !== JSON.stringify(policyBody.include) ||
-    policies.length !== 1
-  )
-    throw Error("Access policy needs administrator review");
+  // Browser control is authenticated at the Mac origin by explicit pairing approval.
+  // Access apps are intentionally not created; remove legacy apps only after upgrading the Mac.
   if (!resources.tunnelId) {
     const tunnels = await list(
       env,
@@ -167,8 +120,9 @@ export async function provision(env, g, port, stored, save, fetcher = fetch) {
     throw Error("Invalid tunnel token");
   return {
     publicOrigin: "https://" + hostname,
-    accessAud: resources.aud,
-    accessTeamDomain: env.ACCESS_TEAM_DOMAIN,
+    authMode: "pairing",
+    accessAud: "",
+    accessTeamDomain: "",
     email: g.email,
     tunnelToken: token,
     leaseExpires: Math.floor(Date.now() / 1000) + 300,

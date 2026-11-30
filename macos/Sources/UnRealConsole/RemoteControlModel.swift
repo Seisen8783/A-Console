@@ -8,6 +8,12 @@ final class RemoteControlModel: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var message = "本机远控未启动"
     @Published private(set) var publicRunning = false
+    @Published private(set) var publicConnecting = false
+    struct PairedBrowser: Identifiable, Decodable { let id: String; let name: String; let expires: Double; let fingerprint: String }
+    @Published private(set) var pairedBrowsers: [PairedBrowser] = []
+    private var pairingQueue: [[String: Any]] = []
+    private var pairingAlert: NSAlert?
+
     private var tunnel: Process?
     private var renewal: Task<Void, Never>?
     private var localLink: URL?
@@ -93,7 +99,8 @@ final class RemoteControlModel: ObservableObject {
         let task = Process(), output = Pipe(), input = Pipe()
         task.executableURL = launcher.url
         task.arguments = launcher.prefix + ["-I", "-B", "-u", script.path, "--socket", socket.path,
-                                             "--udid", selectedDevice, "--page", page.path]
+                                             "--udid", selectedDevice, "--page", page.path,
+                                             "--trust-file", FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AConsole/RemoteRuntime/browser-pairing.json").path]
         task.standardOutput = output; task.standardInput = input; task.standardError = FileHandle.nullDevice
         gateway = task; gatewayInput = input.fileHandleForWriting
         do { try task.run() }
@@ -125,7 +132,20 @@ final class RemoteControlModel: ObservableObject {
 
     private func receive(_ data: Data) {
         guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        if event["kind"] as? String == "ready", let address = event["url"] as? String,
+        if event["kind"] as? String == "pair-error" {
+            message = "浏览器授权操作未完成，请检查本机文件权限后重试"
+        } else if event["kind"] as? String == "pair-request" {
+            guard let id = event["id"] as? String, id.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
+                  let name = event["name"] as? String, name.count <= 60,
+                  let code = event["code"] as? String, code.range(of: "^[0-9]{6}$", options: .regularExpression) != nil,
+                  let expires = event["expires"] as? Double, expires > Date().timeIntervalSince1970,
+                  expires <= Date().timeIntervalSince1970 + 130, pairingQueue.count < 3 else { return }
+            pairingQueue.append(event); presentPairing()
+        } else if event["kind"] as? String == "pair-devices", let values = event["devices"],
+                  let data = try? JSONSerialization.data(withJSONObject: values),
+                  let devices = try? JSONDecoder().decode([PairedBrowser].self, from: data), devices.count <= 100 {
+            pairedBrowsers = devices
+        } else if event["kind"] as? String == "ready", let address = event["url"] as? String,
            let url = URL(string: address), url.host == "127.0.0.1", url.scheme == "http" {
             link = url; localLink = url; message = "本机网页已就绪；公网连接尚未启用"
         } else if event["kind"] as? String == "host-request", let id = event["id"] as? String,
@@ -168,13 +188,15 @@ final class RemoteControlModel: ObservableObject {
     }
 
     func startPublic() {
-        guard running, !publicRunning, let localLink, let port = localLink.port,
+        guard running, !publicRunning, !publicConnecting, let localLink, let port = localLink.port,
               let invitation = RemoteProfileModel.shared.invitation else {
             message = "请先激活好友配置并启动本机远控"; return
         }
         let current = generation
-        message = "正在验证云端授权和配置专属隧道"
+        publicConnecting = true
+        message = "正在读取本机授权并配置专属隧道；如有钥匙串提示请在本机允许"
         Task { [self] in
+            defer { if generation == current { publicConnecting = false } }
             do {
                 let config = try await FriendActivation.shared.runtime(for: invitation, port: port)
                 guard running, generation == current, let directory else { return }
@@ -191,7 +213,7 @@ final class RemoteControlModel: ObservableObject {
                 process.executableURL = executable
                 process.arguments = ["tunnel", "--no-autoupdate", "run", "--token-file", tokenFile.path]
                 process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
-                try process.run(); tunnel = process; publicRunning = true
+                try process.run(); tunnel = process; publicRunning = true; presentPairing()
                 process.terminationHandler = { [weak self] _ in
                     Task { @MainActor in
                         guard let self, self.generation == current else { return }
@@ -224,16 +246,46 @@ final class RemoteControlModel: ObservableObject {
     private func configurePublic(_ config: RemoteRuntimeConfiguration) {
         publicLease = config.leaseExpires
         if let line = try? JSONSerialization.data(withJSONObject: ["kind": "remote-config",
-            "origin": config.publicOrigin.absoluteString, "aud": config.accessAud,
-            "team": config.accessTeamDomain, "email": config.email, "expires": config.leaseExpires]) {
+            "origin": config.publicOrigin.absoluteString, "aud": config.accessAud ?? "",
+            "team": config.accessTeamDomain ?? "", "mode": config.authMode ?? "access", "email": config.email, "expires": config.leaseExpires]) {
             try? gatewayInput?.write(contentsOf: line + Data([10]))
         }
     }
     func stopPublic() {
         renewal?.cancel(); renewal = nil
         if let tunnel, tunnel.isRunning { tunnel.terminate() }
-        tunnel = nil; publicRunning = false; publicLease = 0; link = localLink
+        tunnel = nil; publicRunning = false; publicConnecting = false; publicLease = 0; link = localLink
+        pairedBrowsers = []; pairingQueue = []
+        if let alert = pairingAlert { if let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .abort) }; alert.window.orderOut(nil) }; pairingAlert = nil
         try? gatewayInput?.write(contentsOf: Data("{\"kind\":\"remote-config\",\"expires\":0}\n".utf8))
+    }
+    func revokeBrowser(_ id: String) {
+        guard publicRunning else { return }
+        sendPairMessage(["kind": "pair-revoke", "id": id])
+    }
+    private func sendPairMessage(_ value: [String: Any]) {
+        if let data = try? JSONSerialization.data(withJSONObject: value) { try? gatewayInput?.write(contentsOf: data + Data([10])) }
+    }
+    private func presentPairing() {
+        guard pairingAlert == nil, publicRunning else { return }
+        pairingQueue.removeAll { ($0["expires"] as? Double ?? 0) <= Date().timeIntervalSince1970 }
+        guard !pairingQueue.isEmpty, let parent = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }) else { return }
+        let request = pairingQueue.removeFirst(), current = generation
+        guard let id = request["id"] as? String, let name = request["name"] as? String, let code = request["code"] as? String else { return }
+        let alert = NSAlert()
+        alert.messageText = "允许此浏览器控制 iPhone？"
+        alert.informativeText = "浏览器名称：\(name)\n配对码：\(code)\n请与随身设备上的配对码核对。允许后记住此浏览器 30 天，可在配置面板随时撤销。名称由请求方填写，不代表身份认证。"
+        alert.addButton(withTitle: "允许此浏览器"); alert.addButton(withTitle: "拒绝")
+        pairingAlert = alert
+        NSApp.activate(ignoringOtherApps: true)
+        alert.beginSheetModal(for: parent) { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.generation == current else { return }
+                self.pairingAlert = nil
+                self.sendPairMessage(["kind": "pair-decision", "id": id, "approve": result == .alertFirstButtonReturn])
+                self.presentPairing()
+            }
+        }
     }
     var displayLink: String {
         guard let link, var url = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return "" }

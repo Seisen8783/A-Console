@@ -10,6 +10,7 @@ struct SavedRemoteProfile: Identifiable {
 @MainActor
 final class RemoteProfileModel: ObservableObject {
     static let shared = RemoteProfileModel()
+    @Published private(set) var loading = true
     @Published private(set) var name: String?
     @Published private(set) var message: String?
     @Published private(set) var profiles: [SavedRemoteProfile] = []
@@ -29,24 +30,32 @@ final class RemoteProfileModel: ObservableObject {
         return try codec.decode(handle.read(upToCount: ProfileCodec.limit + 1) ?? Data())
     }
     private init() {
-        do {
-            guard FileManager.default.fileExists(atPath: directory.path) else { return }
-            // Migrate the earlier single-profile storage without decrypting to disk.
-            let legacy = directory.appendingPathComponent("profile.acfriend")
-            if FileManager.default.fileExists(atPath: legacy.path) {
-                _ = try read(legacy)
-                try FileManager.default.moveItem(at: legacy, to: file(UUID().uuidString))
-            }
-            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "acfriend" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }.prefix(20)
-            for url in files {
-                let id = url.deletingPathExtension().lastPathComponent
-                if let value = try? read(url) { records[id] = value; profiles.append(.init(id: id, name: value.displayName)) }
-            }
-            let saved = UserDefaults.standard.string(forKey: selectionKey) ?? ""
-            select(records[saved] == nil ? profiles.first?.id ?? "" : saved)
-        } catch { message = "无法读取本机加密配置，请检查钥匙串及文件权限" }
+        let root = directory, codec = codec
+        Task {
+            defer { loading = false }
+            do {
+                let found = try await Task.detached { () throws -> [(String, FriendInvitation)] in
+                    let fm = FileManager.default
+                    guard fm.fileExists(atPath: root.path) else { return [] }
+                    let legacy = root.appendingPathComponent("profile.acfriend")
+                    if fm.fileExists(atPath: legacy.path) { try fm.moveItem(at: legacy, to: root.appendingPathComponent(UUID().uuidString + ".acfriend")) }
+                    let files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                        .filter { $0.pathExtension == "acfriend" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+                        .sorted { $0.lastPathComponent < $1.lastPathComponent }.prefix(20)
+                    var result: [(String, FriendInvitation)] = []
+                    for url in files {
+                        let handle = try FileHandle(forReadingFrom: url)
+                        defer { try? handle.close() }
+                        let data = try handle.read(upToCount: ProfileCodec.limit + 1) ?? Data()
+                        result.append((url.deletingPathExtension().lastPathComponent, try codec.decode(data)))
+                    }
+                    return result
+                }.value
+                for (id, value) in found { records[id] = value; profiles.append(.init(id: id, name: value.displayName)) }
+                let saved = UserDefaults.standard.string(forKey: selectionKey) ?? ""
+                select(records[saved] == nil ? profiles.first?.id ?? "" : saved)
+            } catch { message = "无法读取本机加密配置，请检查钥匙串提示及文件权限" }
+        }
     }
     func select(_ id: String) {
         guard !RemoteControlModel.shared.running, let value = records[id] else { return }
@@ -55,21 +64,31 @@ final class RemoteProfileModel: ObservableObject {
         UserDefaults.standard.set(id, forKey: selectionKey)
     }
     func importFile(_ url: URL) {
+        guard !loading else { message = "正在读取本机配置，请先处理钥匙串提示"; return }
         guard !RemoteControlModel.shared.running else { message = "请先停止远控，再导入或切换配置"; return }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let value = try read(url)
-            if let existing = records.first(where: { $0.value == value }) { select(existing.key); message = "已选择已有配置"; return }
-            guard profiles.count < 20 else { message = "最多保存 20 个配置，请先删除不用的配置"; return }
-            let encrypted = try codec.encodeBackup(value), id = UUID().uuidString
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try encrypted.write(to: file(id), options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(id).path)
-            records[id] = value; profiles.append(.init(id: id, name: value.displayName)); select(id)
-            message = "配置已加密保存；未验证的邀请仍需服务端激活"
-        } catch { message = "导入失败：配置无效、版本不兼容或无法在本机解密" }
+        let codec = codec
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                let (value, encrypted) = try await Task.detached { () throws -> (FriendInvitation, Data) in
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let value = try codec.decode(handle.read(upToCount: ProfileCodec.limit + 1) ?? Data())
+                    return (value, try codec.encodeBackup(value))
+                }.value
+                if let existing = records.first(where: { $0.value == value }) { select(existing.key); message = "已选择已有配置"; return }
+                guard profiles.count < 20 else { message = "最多保存 20 个配置，请先删除不用的配置"; return }
+                let id = UUID().uuidString
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try encrypted.write(to: file(id), options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(id).path)
+                records[id] = value; profiles.append(.init(id: id, name: value.displayName)); select(id)
+                message = "配置已加密保存，请激活授权后在 Mac 上确认浏览器配对"
+            } catch { message = "导入失败：配置无效、版本不兼容或钥匙串未允许" }
+        }
     }
     func chooseImport() {
         let panel = NSOpenPanel()

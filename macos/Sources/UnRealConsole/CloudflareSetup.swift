@@ -7,18 +7,16 @@ struct CloudflareSetup {
     var accountID = ""
     var zoneID = ""
     var remoteDomain = ""
-    var accessTeam = ""
-    var accessAudience = ""
     var adminEmails = ""
     var deploymentToken = ""
     var runtimeToken = ""
+    var adminPublicJWK: String?
 
     func validated() throws -> Self {
         var value = self
         value.serviceOrigin = serviceOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.serviceOrigin.hasSuffix("/") { value.serviceOrigin.removeLast() }
-        for key in [\Self.worker, \.accountID, \.zoneID, \.remoteDomain, \.accessTeam,
-                    \.accessAudience, \.adminEmails, \.deploymentToken, \.runtimeToken] {
+        for key in [\Self.worker, \.accountID, \.zoneID, \.remoteDomain, \.adminEmails, \.deploymentToken, \.runtimeToken] {
             value[keyPath: key] = value[keyPath: key].trimmingCharacters(in: .whitespacesAndNewlines)
         }
         func matches(_ text: String, _ pattern: String) -> Bool {
@@ -35,10 +33,8 @@ struct CloudflareSetup {
             throw CloudflareSetupError.input("请检查 Worker 名称、Account ID 和 Zone ID（32 位小写十六进制）。")
         }
         guard value.remoteDomain.count <= 253,
-              matches(value.remoteDomain, "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"),
-              matches(value.accessTeam, "^[a-z0-9-]+\\.cloudflareaccess\\.com$"),
-              matches(value.accessAudience, "^[a-f0-9]{64}$") else {
-            throw CloudflareSetupError.input("请检查设备域名后缀、Access Team 域名和 64 位 Access AUD。")
+              matches(value.remoteDomain, "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$") else {
+            throw CloudflareSetupError.input("请检查设备域名后缀。")
         }
         let emails = value.adminEmails.split(separator: ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -122,9 +118,13 @@ struct CloudflareSetupClient {
         var secrets: [(String, String)] = [
             ("SERVICE_ORIGIN", value.serviceOrigin), ("CF_ACCOUNT_ID", value.accountID),
             ("CF_ZONE_ID", value.zoneID), ("REMOTE_ZONE_DOMAIN", value.remoteDomain),
-            ("ACCESS_TEAM_DOMAIN", value.accessTeam), ("ACCESS_AUD", value.accessAudience),
             ("ADMIN_EMAILS", value.adminEmails)
         ]
+        if let jwk = value.adminPublicJWK {
+            guard let data = jwk.data(using: .utf8), let key = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  key["kty"] as? String == "EC", key["crv"] as? String == "P-256", key["d"] == nil else { throw CloudflareSetupError.input("管理员公钥无效") }
+            secrets.append(("ADMIN_PUBLIC_JWK", jwk))
+        }
         if !value.runtimeToken.isEmpty { secrets.append(("CF_API_TOKEN", value.runtimeToken)) }
         func base64(_ data: Data) -> String {
             data.base64EncodedString().replacingOccurrences(of: "+", with: "-")

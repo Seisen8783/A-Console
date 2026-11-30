@@ -5,9 +5,11 @@ struct RemoteProfileView: View {
     @ObservedObject private var profile = RemoteProfileModel.shared
     @ObservedObject private var control = RemoteControlModel.shared
     @ObservedObject private var activation = FriendActivation.shared
+    @ObservedObject private var administration = FriendAdministration.shared
     @State private var showingSetup = false
     @State private var showingQRCode = false
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("远程连接配置").font(.title2.bold())
@@ -19,24 +21,26 @@ struct RemoteProfileView: View {
                     ForEach(profile.profiles) { Text($0.name).tag($0.id) }
                 }.disabled(control.running)
             }
-            Text(profile.name ?? "未导入配置").font(.headline)
+            Text(profile.loading ? "正在读取加密配置；如有钥匙串提示请在本机允许" : (profile.name ?? "未导入配置")).font(.headline)
             Text(profile.name == nil ? "管理员可先填写 CF 配置；使用远控前请导入好友邀请。" : (profile.invitation.map { activation.hasGrant($0) } == true ? "已绑定本机" : "待服务端验证 · 未激活"))
                 .foregroundStyle(.secondary)
             HStack {
                 Button("填写配置") { showingSetup = true }.disabled(control.running)
+                Button("管理好友") { administration.open(profile.invitation?.enrollmentURL) }.disabled(administration.busy)
                 Button("导入配置") { profile.chooseImport() }.disabled(control.running)
                 Button("导出加密备份") { profile.exportBackup() }.disabled(profile.name == nil)
                 Button("删除本机配置", role: .destructive) { profile.remove() }.disabled(profile.name == nil || control.running)
             }
             Text("备份使用本机钥匙串密钥加密，只能在保留该密钥的原 Mac 上恢复。")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("管理员可填写 CF 配置，再到好友管理页导出邀请；好友直接导入邀请文件。本机远控测试无需公网授权。")
+            Text("管理员通过这台 Mac 管理邀请。好友导入后直接激活，随身设备打开网页并在 Mac 确认配对，无需邮箱验证码。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("激活好友授权") { if let invitation = profile.invitation { activation.begin(invitation) } }
-                    .disabled(profile.name == nil)
+                    .disabled(profile.name == nil || activation.activating || profile.loading)
                 Text(activation.status).font(.caption).foregroundStyle(.secondary)
             }
+            if !administration.status.isEmpty { Text(administration.status).font(.caption).foregroundStyle(.secondary) }
             Divider()
             Text("本机远控测试").font(.headline)
             Text(control.message).font(.caption).foregroundStyle(.secondary)
@@ -66,18 +70,32 @@ struct RemoteProfileView: View {
             if let qr = control.qrImage {
                 DisclosureGroup("显示二维码", isExpanded: $showingQRCode) {
                     Image(nsImage: qr).interpolation(.none).padding(12).background(.white).clipShape(RoundedRectangle(cornerRadius: 12))
-                    Text("用随身设备扫码，然后以受邀邮箱登录").font(.caption).foregroundStyle(.secondary)
+                    Text("用随身设备扫码，再核对配对码并在 Mac 上确认").font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack {
                 Button("启用公网远控") { control.startPublic() }
-                    .disabled(!control.running || control.publicRunning || profile.invitation.map { !activation.hasGrant($0) } != false)
+                    .disabled(!control.running || control.publicRunning || control.publicConnecting || profile.invitation.map { !activation.hasGrant($0) } != false)
                 Button("关闭公网入口") { control.stopPublic() }.disabled(!control.publicRunning)
+            }
+            if !control.pairedBrowsers.isEmpty {
+                DisclosureGroup("已配对浏览器（\(control.pairedBrowsers.count)）") {
+                    ForEach(control.pairedBrowsers) { browser in
+                        HStack {
+                            Text(browser.name).lineLimit(1)
+                            Text(browser.fingerprint).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("撤销", role: .destructive) { control.revokeBrowser(browser.id) }
+                        }
+                    }
+                }
             }
             if let message = profile.message { Text(message).font(.callout).textSelection(.enabled) }
         }
-        .padding(24).frame(width: 580)
+        .padding(24)
+        }.frame(width: 620).frame(maxHeight: 760)
         .sheet(isPresented: $showingSetup) { CloudflareSetupView() }
+        .task(id: profile.selectedID) { await activation.refresh(profile.invitation) }
         .onChange(of: control.link) { _, _ in showingQRCode = false }
     }
 }

@@ -16,6 +16,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from remote_rpc import request
 from remote_access import AccessVerifier
+from remote_pairing import BrowserPairing
+from http.cookies import SimpleCookie
 
 MAX_BODY = 16_384
 ACTIONS = {'anchor', 'start', 'pause', 'resume', 'restart', 'restore'}
@@ -27,6 +29,9 @@ class Host:
         self.output = threading.Lock()
         self.closed = False
         self.on_config = lambda _: None
+        self.on_pair = lambda _: None
+    def emit(self, event):
+        with self.output: print(json.dumps(event), flush=True)
     def call(self, action):
         key = uuid.uuid4().hex
         result = queue.Queue(maxsize=1)
@@ -48,6 +53,10 @@ class Host:
                 try: message = json.loads(line)
                 except ValueError: continue
                 if not isinstance(message, dict): continue
+                if message.get('kind') in ('pair-decision', 'pair-revoke'):
+                    try: self.on_pair(message)
+                    except Exception: self.emit({'kind': 'pair-error', 'message': '浏览器授权操作未完成，请检查本机文件权限后重试'})
+                    continue
                 if message.get('kind') == 'remote-config':
                     self.on_config(message)
                     continue
@@ -67,6 +76,8 @@ class Gateway(http.server.ThreadingHTTPServer):
         self.args, self.host = args, host
         self.remote = None
         self.access = AccessVerifier()
+        self.pairing = BrowserPairing(getattr(args, 'trust_file', None), args.udid, self.emit)
+        host.on_pair = self.pair_message
         host.on_config = self.configure_remote
         self.token = secrets.token_urlsafe(32)
         self.controller = None
@@ -77,6 +88,13 @@ class Gateway(http.server.ThreadingHTTPServer):
         self.page = Path(args.page).read_bytes()
         super().__init__(('127.0.0.1', 0), Handler)
         self.origin = f'http://127.0.0.1:{self.server_port}'
+    def emit(self, event):
+        if hasattr(self.host, 'emit'): self.host.emit(event)
+    def pair_message(self, message):
+        if not self.remote or self.remote.get('mode') != 'pairing': return
+        if message.get('kind') == 'pair-decision': self.pairing.decide(message.get('id'), message.get('approve') is True)
+        elif message.get('kind') == 'pair-revoke': self.pairing.revoke(self.remote['origin'], message.get('id'))
+        self.emit({'kind': 'pair-devices', 'devices': self.pairing.devices(self.remote['origin'])})
     def configure_remote(self, message):
         self.remote = None
         try:
@@ -84,11 +102,11 @@ class Gateway(http.server.ThreadingHTTPServer):
             if (u.scheme != 'https' or not u.hostname or u.port or u.username or u.password
                 or u.path not in ('', '/') or u.query or u.fragment
                 or not isinstance(message['expires'], (int,float)) or not time.time() < message['expires'] <= time.time()+330
-                or not isinstance(message['aud'], str) or not 0 < len(message['aud']) <= 256
-                or not isinstance(message['email'], str) or '@' not in message['email']
-                or not isinstance(message['team'], str)):
+                or message.get('mode', 'access') not in ('access', 'pairing')):
                 return
+            if message.get('mode', 'access') == 'access' and (not isinstance(message.get('aud'), str) or not 0 < len(message['aud']) <= 256 or not isinstance(message.get('email'), str) or '@' not in message['email'] or not isinstance(message.get('team'), str)): return
             self.remote = dict(message, origin='https://' + u.hostname, host=u.hostname)
+            self.emit({'kind': 'pair-devices', 'devices': self.pairing.devices(self.remote['origin'])})
         except (KeyError, ValueError, TypeError): pass
 
     def control(self, client, rid, operation):
@@ -113,12 +131,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(10)
-    def reply(self, status, value, content='application/json'):
+    def reply(self, status, value, content='application/json', session=None):
         body = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header('Content-Type', content)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        if session: self.send_header('Set-Cookie', '__Host-ac-session=' + session + '; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -131,7 +150,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         public = remote and self.headers.get_all('Host') == [remote['host']]
         if public:
             assertions = self.headers.get_all('Cf-Access-Jwt-Assertion') or []
-            if len(assertions) != 1 or not self.server.access.verify(assertions[0], remote):
+            if time.time() >= remote['expires'] or (remote.get('mode') != 'pairing' and (len(assertions) != 1 or not self.server.access.verify(assertions[0], remote))):
                 self.reply(403, {'error': 'Cloud authorization expired or rejected'}); return False
             expected = remote['host']
         self.is_public = bool(public)
@@ -145,13 +164,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return True
     def authorized(self):
         if not self.checked(): return False
-        if self.is_public: return True
+        if self.is_public:
+            if self.server.remote.get('mode') != 'pairing': return True
+            if self.server.pairing.authorized(self.expected_origin, self.session_cookie()): return True
+            self.reply(401, {'error': '请先请求配对，并在 Mac 上确认'})
+            return False
         provided = self.headers.get('Authorization', '')
         if not hmac.compare_digest(provided, 'Bearer ' + self.server.token):
             self.reply(401, {'error': 'Session expired; reopen from Mac'}); return False
         return True
+    def session_cookie(self):
+        try:
+            raw = self.headers.get('Cookie', '')
+            if sum(p.strip().startswith('__Host-ac-session=') for p in raw.split(';')) != 1: return ''
+            return SimpleCookie(raw)['__Host-ac-session'].value
+        except Exception: return ''
     def do_GET(self):
         if not self.checked(): return
+        if self.is_public and self.server.remote.get('mode') == 'pairing':
+            if self.path == '/api/pair/session':
+                self.reply(200, {'paired': self.server.pairing.authorized(self.expected_origin, self.session_cookie())}); return
+            if self.path == '/api/pair/challenge':
+                try: self.reply(200, self.server.pairing.challenge(self.expected_origin))
+                except ValueError: self.reply(429, {'error': '配对请求过多，请稍后重试'})
+                return
         if self.path in ('/', '/app.js', '/app.css'):
             if self.path == '/': self.reply(200, self.server.page, 'text/html; charset=utf-8')
             else:
@@ -173,7 +209,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else: self.reply(404, {'error': 'Not found'})
         except Exception: self.reply(503, {'error': 'Device or Mac is not ready'})
     def do_POST(self):
-        if not self.authorized(): return
+        if not self.checked(): return
         if self.headers.get('Origin') != self.expected_origin:
             self.reply(403, {'error': 'Origin required'}); return
         if self.headers.get('Content-Type') != 'application/json' or self.headers.get('Transfer-Encoding'):
@@ -183,6 +219,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not 0 < n <= MAX_BODY: raise ValueError()
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError()
+            if self.path in ('/api/pair/request', '/api/pair/status'):
+                if not self.is_public or self.server.remote.get('mode') != 'pairing':
+                    self.reply(403, {'error': 'Pairing unavailable'}); return
+                try:
+                    result, token = (self.server.pairing.request if self.path.endswith('/request') else self.server.pairing.status)(self.expected_origin, b)
+                    self.reply(200, result, session=token)
+                except (ValueError, TypeError, KeyError): self.reply(403, {'error': '配对未完成或已过期，请重试'})
+                return
+            if not self.authorized(): return
             action, rid, client = b.get('action'), b.get('requestId'), b.get('clientId')
             if not isinstance(rid, str) or not isinstance(client, str): raise ValueError()
             if self.path == '/api/replay' and action in ACTIONS:
@@ -218,6 +263,7 @@ if __name__ == '__main__':
     parser.add_argument('--socket', required=True)
     parser.add_argument('--udid', required=True)
     parser.add_argument('--page', required=True)
+    parser.add_argument('--trust-file')
     args = parser.parse_args()
     host = Host()
     server = Gateway(args, host)
