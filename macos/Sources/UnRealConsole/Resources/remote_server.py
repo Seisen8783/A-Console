@@ -22,7 +22,41 @@ from remote_pairing import BrowserPairing
 from http.cookies import SimpleCookie
 
 MAX_BODY = 16_384
-ACTIONS = {'anchor', 'start', 'pause', 'resume', 'restart', 'restore'}
+ACTIONS = {'anchor', 'start', 'pause', 'resume', 'restart', 'restore', 'seek', 'setting', 'bundled', 'campus', 'refresh', 'dismissPending', 'import'}
+
+def replay_payload(b):
+    """Validate arguments before acquiring the controller lease or forwarding to Swift."""
+    action = b['action']
+    def number(value, low, high):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError()
+        return value
+    if action == 'seek': return {'seconds': number(b.get('seconds'), 0, 1e9)}
+    if action == 'import':
+        import base64
+        name, data = b.get('name'), b.get('data')
+        if not isinstance(name, str) or not 0 < len(name) <= 200 or Path(name).suffix.lower() not in {'.gpx', '.xml', '.kml', '.kmz'}: raise ValueError()
+        if not isinstance(data, str) or len(data) > 5_592_408: raise ValueError()
+        decoded = base64.b64decode(data, validate=True)
+        if not 0 < len(decoded) <= 4 * 1024 * 1024: raise ValueError()
+        return {'name': Path(name).name, 'data': data}
+    if action != 'setting': return {}
+    key, value = b.get('key'), b.get('value')
+    choices = {'coordinateSystem': {'wgs84', 'gcj02', 'bd09'}, 'reportAlignment': {'asIs', 'pullBackOneDatum'}, 'lengthMode': {'laps', 'kilometers'}}
+    if key in choices:
+        if not isinstance(value, str) or value not in choices[key]: raise ValueError()
+    elif key == 'centerline':
+        if not isinstance(value, bool): raise ValueError()
+    elif key == 'pace':
+        import re
+        if not isinstance(value, str) or not re.fullmatch(r'[0-9]{1,2}:[0-5][0-9]', value) or int(value.replace(':', '')) == 0: raise ValueError()
+    elif key == 'laps':
+        number(value, 1, 99)
+        if int(value) != value: raise ValueError()
+    elif key == 'kilometers': number(value, .001, 1000)
+    elif key in {'east', 'north'}: number(value, -100000, 100000)
+    else: raise ValueError()
+    return {'key': key, 'value': value}
 
 class Host:
     def __init__(self):
@@ -34,7 +68,7 @@ class Host:
         self.on_pair = lambda _: None
     def emit(self, event):
         with self.output: print(json.dumps(event), flush=True)
-    def call(self, action):
+    def call(self, action, payload=None):
         key = uuid.uuid4().hex
         result = queue.Queue(maxsize=1)
         with self.lock:
@@ -42,7 +76,7 @@ class Host:
             self.pending[key] = result
         try:
             with self.output:
-                print(json.dumps({'kind': 'host-request', 'id': key, 'action': action, 'expiresAt': time.time() + 7.5}), flush=True)
+                print(json.dumps({'kind': 'host-request', 'id': key, 'action': action, 'payload': payload or {}, 'expiresAt': time.time() + 7.5}), flush=True)
             answer = result.get(timeout=8)
             if answer is None: raise RuntimeError('Mac connection closed')
             return answer
@@ -51,7 +85,7 @@ class Host:
     def receive(self):
         try:
             for line in sys.stdin:
-                if len(line) > MAX_BODY: continue
+                if len(line) > 1024 * 1024: continue
                 try: message = json.loads(line)
                 except ValueError: continue
                 if not isinstance(message, dict): continue
@@ -223,7 +257,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(400, {'error': 'JSON required'}); return
         try:
             n = int(self.headers.get('Content-Length', '0'))
-            if not 0 < n <= MAX_BODY: raise ValueError()
+            if not 0 < n <= (6 * 1024 * 1024 if self.path == '/api/replay' else MAX_BODY): raise ValueError()
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError()
             if self.path in ('/api/pair/request', '/api/pair/status'):
@@ -247,8 +281,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             action, rid, client = b.get('action'), b.get('requestId'), b.get('clientId')
             if not isinstance(rid, str) or not isinstance(client, str): raise ValueError()
             if self.path == '/api/replay' and action in ACTIONS:
+                payload = replay_payload(b)
                 def operation():
-                    answer = self.server.host.call(action)
+                    answer = self.server.host.call(action, payload) if payload else self.server.host.call(action)
                     return (200 if answer.get('ok') else 409), answer
             elif self.path == '/api/phone':
                 op, fields = self.phone(b)
@@ -342,6 +377,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if b['action'] == 'home': return 'press_button', {'button': 'home'}
         if b['action'] == 'tap':
             x,y = point(b['point']); return 'tap', {'x': x, 'y': y}
+        if b['action'] == 'longPress':
+            x,y = point(b['point']); return 'long_press', {'x': x, 'y': y, 'seconds': .65}
         if b['action'] == 'swipe': return 'swipe', {'from': point(b['from']), 'to': point(b['to']), 'seconds': .35}
         if b['action'] == 'type' and isinstance(b.get('text'), str) and 0 < len(b['text']) <= 2000:
             return 'type_text', {'text': b['text'], 'submit': False}
