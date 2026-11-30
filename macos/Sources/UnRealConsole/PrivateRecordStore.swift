@@ -17,7 +17,7 @@ struct PrivateRecordStore {
         } else { self.directory = directory ?? root }
     }
     static var freshGeneration: String? {
-        guard let value = UserDefaults(suiteName: "com.unreal.console")?.string(forKey: "remote-vault-generation"),
+        guard let value = UserDefaults.standard.persistentDomain(forName: "com.unreal.console")?["remote-vault-generation"] as? String,
               UUID(uuidString: value) != nil else { return nil }
         return value
     }
