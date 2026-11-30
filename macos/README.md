@@ -143,3 +143,9 @@ swift test --package-path macos --disable-sandbox
 图标由 `tools/icon/make_icon.swift` 生成（白底 + 蓝色圆 + 深色导航箭头），构建时自动合成 `.icns` 打进包里。
 
 接管后回放结束会返回起点；点击「重置位置」发送恢复真实定位的请求。连接中断、设备重启或系统终止可能使模拟定位失效，重新连接后可再次接管。回放时显示预计完成时间，暂停期间不显示具体完成时间。
+
+### 管理员手动填写 CF 配置
+
+远程连接配置面板提供“填写配置”按钮，即使未导入好友文件也可以打开。填写已部署 Worker 的地址、名称、Account ID、Zone ID、设备域名后缀、Access Team 域名、AUD 与管理员邮箱后，使用具备该账号 Workers Scripts 编辑权限的部署 Token 提交。部署 Token 仅在提交时使用；运行 Token 单独保存到 Worker Secrets，权限限于账号 Tunnel/Access 与所选 Zone DNS 编辑。已有运行 Token 可留空保留。
+
+所有字段只在本次表单内存在，不在本机持久化，不回读导入文件或 Worker 密钥。缺失的邀请加密/签名密钥自动生成，已有密钥保留。提交成功后可打开好友管理页，为自己或好友导出邀请文件，再导入客户端。该表单不替代 Worker 部署、域名和 Access 登录保护。

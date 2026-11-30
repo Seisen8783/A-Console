@@ -5,6 +5,7 @@ struct RemoteProfileView: View {
     @ObservedObject private var profile = RemoteProfileModel.shared
     @ObservedObject private var control = RemoteControlModel.shared
     @ObservedObject private var activation = FriendActivation.shared
+    @State private var showingSetup = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -18,16 +19,17 @@ struct RemoteProfileView: View {
                 }.disabled(control.running)
             }
             Text(profile.name ?? "未导入配置").font(.headline)
-            Text(profile.name == nil ? "导入好友配置后才能准备远程连接。" : (profile.invitation.map { activation.hasGrant($0) } == true ? "已绑定本机" : "待服务端验证 · 未激活"))
+            Text(profile.name == nil ? "管理员可先填写 CF 配置；使用远控前请导入好友邀请。" : (profile.invitation.map { activation.hasGrant($0) } == true ? "已绑定本机" : "待服务端验证 · 未激活"))
                 .foregroundStyle(.secondary)
             HStack {
+                Button("填写配置") { showingSetup = true }.disabled(control.running)
                 Button("导入配置") { profile.chooseImport() }.disabled(control.running)
                 Button("导出加密备份") { profile.exportBackup() }.disabled(profile.name == nil)
                 Button("删除本机配置", role: .destructive) { profile.remove() }.disabled(profile.name == nil || control.running)
             }
             Text("备份使用本机钥匙串密钥加密，只能在保留该密钥的原 Mac 上恢复。")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("公网授权尚未启用。本机远控测试可先验证 USB 手机的画面和操作。")
+            Text("管理员可填写 CF 配置，再到好友管理页导出邀请；好友直接导入邀请文件。本机远控测试无需公网授权。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("激活好友授权") { if let invitation = profile.invitation { activation.begin(invitation) } }
@@ -60,5 +62,6 @@ struct RemoteProfileView: View {
             if let message = profile.message { Text(message).font(.callout).textSelection(.enabled) }
         }
         .padding(24).frame(width: 580)
+        .sheet(isPresented: $showingSetup) { CloudflareSetupView() }
     }
 }
