@@ -11,7 +11,8 @@ final class RemoteControlModel: ObservableObject {
     @Published private(set) var publicConnecting = false
     struct PairedBrowser: Identifiable, Decodable { let id: String; let name: String; let expires: Double; let fingerprint: String }
     @Published private(set) var pairedBrowsers: [PairedBrowser] = []
-    private var pairingQueue: [[String: Any]] = []
+    @Published private(set) var pairingQueue: [[String: Any]] = []
+    private var pairingAlertID: String?
     private var pairingAlert: NSAlert?
 
     private var tunnel: Process?
@@ -29,6 +30,7 @@ final class RemoteControlModel: ObservableObject {
 
     func start() {
         guard !running else { return }
+        guard !RemoteProfileModel.shared.loading else { message = "正在读取加密配置，请先处理钥匙串提示后重试"; return }
         let model = ConsoleModel.shared
         guard !model.deviceID.isEmpty else { message = "请先刷新并选择 USB iPhone"; return }
         guard let launcher = ConsoleModel.bridgeLauncher,
@@ -256,7 +258,7 @@ final class RemoteControlModel: ObservableObject {
         if let tunnel, tunnel.isRunning { tunnel.terminate() }
         tunnel = nil; publicRunning = false; publicConnecting = false; publicLease = 0; link = localLink
         pairedBrowsers = []; pairingQueue = []
-        if let alert = pairingAlert { if let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .abort) }; alert.window.orderOut(nil) }; pairingAlert = nil
+        if let alert = pairingAlert { if let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .abort) }; alert.window.orderOut(nil) }; pairingAlert = nil; pairingAlertID = nil
         try? gatewayInput?.write(contentsOf: Data("{\"kind\":\"remote-config\",\"expires\":0}\n".utf8))
     }
     func revokeBrowser(_ id: String) {
@@ -266,23 +268,37 @@ final class RemoteControlModel: ObservableObject {
     private func sendPairMessage(_ value: [String: Any]) {
         if let data = try? JSONSerialization.data(withJSONObject: value) { try? gatewayInput?.write(contentsOf: data + Data([10])) }
     }
+    func decidePairing(_ id: String, approve: Bool) {
+        guard let request = pairingQueue.first(where: { $0["id"] as? String == id }) else { return }
+        pairingQueue.removeAll { $0["id"] as? String == id }
+        let valid = (request["expires"] as? Double ?? 0) > Date().timeIntervalSince1970
+        sendPairMessage(["kind": "pair-decision", "id": id, "approve": approve && valid])
+        if pairingAlertID == id, let alert = pairingAlert {
+            pairingAlert = nil; pairingAlertID = nil
+            if let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .abort) }
+            alert.window.orderOut(nil)
+        }
+        presentPairing()
+    }
     private func presentPairing() {
         guard pairingAlert == nil, publicRunning else { return }
         pairingQueue.removeAll { ($0["expires"] as? Double ?? 0) <= Date().timeIntervalSince1970 }
-        guard !pairingQueue.isEmpty, let parent = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }) else { return }
-        let request = pairingQueue.removeFirst(), current = generation
+        guard !pairingQueue.isEmpty, var parent = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }) else { return }
+        // Attach to the visible sheet rather than queueing behind the configuration sheet.
+        while let sheet = parent.attachedSheet { parent = sheet }
+        let request = pairingQueue[0], current = generation
         guard let id = request["id"] as? String, let name = request["name"] as? String, let code = request["code"] as? String else { return }
         let alert = NSAlert()
         alert.messageText = "允许此浏览器控制 iPhone？"
         alert.informativeText = "浏览器名称：\(name)\n配对码：\(code)\n请与随身设备上的配对码核对。允许后记住此浏览器 30 天，可在配置面板随时撤销。名称由请求方填写，不代表身份认证。"
         alert.addButton(withTitle: "允许此浏览器"); alert.addButton(withTitle: "拒绝")
-        pairingAlert = alert
+        pairingAlert = alert; pairingAlertID = id
         NSApp.activate(ignoringOtherApps: true)
         alert.beginSheetModal(for: parent) { [weak self] result in
             Task { @MainActor in
-                guard let self, self.generation == current else { return }
-                self.pairingAlert = nil
-                self.sendPairMessage(["kind": "pair-decision", "id": id, "approve": result == .alertFirstButtonReturn])
+                guard let self, self.generation == current, self.pairingAlertID == id else { return }
+                self.pairingAlert = nil; self.pairingAlertID = nil
+                self.decidePairing(id, approve: result == .alertFirstButtonReturn)
                 self.presentPairing()
             }
         }

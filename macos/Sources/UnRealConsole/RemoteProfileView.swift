@@ -16,6 +16,24 @@ struct RemoteProfileView: View {
                 Spacer()
                 Button("完成") { dismiss() }
             }
+            if !control.pairingQueue.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("待配对请求").font(.headline)
+                    Text("无需填写配对码。核对与手机网页上的号码一致，再允许。名称由请求方填写。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(control.pairingQueue.compactMap { $0["id"] as? String }, id: \.self) { id in
+                        if let request = control.pairingQueue.first(where: { $0["id"] as? String == id }) {
+                            Text(request["name"] as? String ?? "浏览器")
+                            Text(request["code"] as? String ?? "").font(.system(.title, design: .monospaced).bold())
+                            HStack {
+                                Button("拒绝") { control.decidePairing(id, approve: false) }
+                                Button("核对一致，允许此浏览器") { control.decidePairing(id, approve: true) }
+                            }
+                        }
+                    }
+                }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            }
             if !profile.profiles.isEmpty {
                 Picker("已保存配置", selection: Binding(get: { profile.selectedID }, set: { profile.select($0) })) {
                     ForEach(profile.profiles) { Text($0.name).tag($0.id) }
@@ -45,7 +63,7 @@ struct RemoteProfileView: View {
             Text("本机远控测试").font(.headline)
             Text(control.message).font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("生成控制链接") { control.generateLink() }
+                Button("生成控制链接") { control.generateLink() }.disabled(profile.loading)
                 Button("打开控制网页") { control.openPage() }.disabled(control.link == nil)
                 Button("停止远控") { control.stop() }.disabled(!control.running)
             }

@@ -7,6 +7,8 @@ import json
 import math
 import queue
 import secrets
+import socket
+import struct
 import sys
 import threading
 import time
@@ -84,6 +86,9 @@ class Gateway(http.server.ThreadingHTTPServer):
         self.controller_seen = 0
         self.action_lock = threading.Lock()
         self.screen_lock = threading.Lock()
+        self.video_lock = threading.Lock()
+        self.video_sessions = {}
+        self.video_guard = threading.Lock()
         self.actions = {}  # idempotency outcomes, bounded to 128
         self.page = Path(args.page).read_bytes()
         super().__init__(('127.0.0.1', 0), Handler)
@@ -199,6 +204,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == '/api/state':
                 answer = self.server.host.call('snapshot')
                 self.reply(200, answer.get('state', {}))
+            elif self.path == '/api/video':
+                self.video(); return
             elif self.path == '/api/screen':
                 if not self.server.screen_lock.acquire(blocking=False):
                     self.reply(429, {'error': 'Frame pending'}); return
@@ -228,6 +235,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except (ValueError, TypeError, KeyError): self.reply(403, {'error': '配对未完成或已过期，请重试'})
                 return
             if not self.authorized(): return
+            if self.path == '/api/video/ack':
+                with self.server.video_guard:
+                    video = self.server.video_sessions.get(b.get('stream'))
+                    if video is None or video['owner'] != self.video_owner(): raise ValueError()
+                    count = b.get('bytes')
+                    if isinstance(count, bool) or not isinstance(count, int) or not video['acked'] <= count <= video['sent']: raise ValueError()
+                    video['acked'] = count; video['seen'] = time.monotonic()
+                    if b.get('keyframe') is True: video['key'] = True
+                self.reply(200, {'ok': True}); return
             action, rid, client = b.get('action'), b.get('requestId'), b.get('clientId')
             if not isinstance(rid, str) or not isinstance(client, str): raise ValueError()
             if self.path == '/api/replay' and action in ACTIONS:
@@ -244,6 +260,79 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(400, {'error': 'Invalid command'}); return
         status, answer = self.server.control(client, rid, operation)
         self.reply(status, answer)
+    def video_owner(self):
+        return self.session_cookie() if self.is_public else self.headers.get('Authorization', '')
+    def video_alive(self):
+        if getattr(self.server.host, 'closed', False): return False
+        if not self.is_public: return True
+        remote = self.server.remote
+        return bool(remote and remote['origin'] == self.expected_origin and time.time() < remote['expires']
+                    and remote.get('mode') == 'pairing'
+                    and self.server.pairing.authorized(self.expected_origin, self.session_cookie()))
+    def video(self):
+        # A bounded, read-only Annex-B stream. Never connect to an arbitrary backend or another UDID.
+        if self.is_public and self.server.remote.get('mode') != 'pairing':
+            self.reply(409, {'error': 'Upgrade pairing mode before streaming'}); return
+        if not self.server.video_lock.acquire(blocking=False):
+            self.reply(409, {'error': 'Another browser is viewing video'}); return
+        upstream = None; source = None; started = False
+        stream = secrets.token_urlsafe(24)
+        state = {'owner': self.video_owner(), 'sent': 0, 'acked': 0, 'seen': time.monotonic(), 'key': False}
+        def read_exact(count):
+            out = bytearray()
+            while len(out) < count:
+                part = source.read(count - len(out))
+                if not part: raise EOFError()
+                out.extend(part)
+            return bytes(out)
+        def send(kind, body):
+            packet = bytes([kind]) + struct.pack('!I', len(body)) + body
+            with self.server.video_guard: state['sent'] += len(packet)
+            self.wfile.write(packet); self.wfile.flush()
+        try:
+            upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); upstream.settimeout(12)
+            upstream.connect(self.server.args.socket)
+            upstream.sendall(json.dumps({'op': 'screen_stream', 'expect_udid': self.server.args.udid,
+                                         'cancel_on_close': True, 'lang': 'en'}).encode() + b'\n')
+            source = upstream.makefile('rb')
+            answer = json.loads(source.readline(65536))
+            if answer.get('kind') != 'text': raise ValueError('Unavailable')
+            # Revocation may have happened while the phone was opening its stream.
+            if not self.video_alive(): return
+            with self.server.video_guard: self.server.video_sessions[stream] = state
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Cache-Control', 'no-store, no-transform')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Connection', 'close')
+            self.end_headers(); started = True; self.close_connection = True
+            send(4, json.dumps({'stream': stream, 'targetFPS': 60}).encode())
+            need_key = False; asked = 0.0
+            while self.video_alive():
+                head = read_exact(5); kind, length = head[0], int.from_bytes(head[1:], 'big')
+                if kind not in (0, 1, 2, 3) or not 0 < length <= 4 * 1024 * 1024: break
+                body = read_exact(length)
+                if not self.video_alive(): break
+                now = time.monotonic()
+                with self.server.video_guard:
+                    behind = state['sent'] - state['acked'] > 512 * 1024 or now - state['seen'] > 1.5
+                    request_key = state['key']; state['key'] = False
+                if now - state['seen'] > 6: break
+                if request_key or (behind and kind in (1, 2)): need_key = True
+                if need_key and now - asked >= .5:
+                    upstream.sendall(b'K'); asked = now
+                if kind in (1, 2) and need_key:
+                    if kind != 1 or behind: continue
+                    need_key = False
+                send(kind, body)
+        except Exception:
+            if not started: self.reply(503, {'error': 'Native video unavailable; use screenshot preview'})
+        finally:
+            with self.server.video_guard: self.server.video_sessions.pop(stream, None)
+            if source: source.close()
+            if upstream: upstream.close()
+            self.server.video_lock.release()
+
     @staticmethod
     def phone(b):
         def point(value):

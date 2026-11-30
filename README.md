@@ -6,9 +6,9 @@
 
 ## macOS 远控开发预览
 
-macOS 新增管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置导入/备份、生成与复制控制链接、本机手机画面和回放控制。2.0.55 增加 Mac 确认浏览器配对和无邮件邀请激活，云端与本机已部署，旧 Access 邮件策略已切换为应用认证。隔离浏览器配对及重连通过；当前真机公网入口存在隧道 1033 网络问题，iOS 26 的 WDA 准备及长时间验收尚未完成。详见[实施状态](docs/macOS-远控实施进度.md)和[自部署说明](cloudflare/README.md)。
+macOS 新增管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置导入/备份、生成与复制控制链接、本机手机画面和回放控制。2.0.57 使用 Mac 确认浏览器配对和无邮件邀请激活，修复配对弹窗被配置页遮挡，并接入原生 HEVC 连续视频。iPhone 12 / iOS 27.2 浏览器实测约 20–30fps，稳定 60fps、iOS 26 和长时间验收尚未完成。旧 Access 邮件策略已切换为应用认证，本机代理导致的 1033 已通过限定隧道与服务域名直连恢复。详见[实施状态](docs/macOS-远控实施进度.md)和[自部署说明](cloudflare/README.md)。
 
-2.0.55 预览 DMG 约 117 MiB，超过 Gitee 的 100 MB 单文件限制，**Gitee 二进制镜像未完成**。[下载 2.0.55 预览版](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.55)。当前稳定下载入口保持不变，不能将预览源码同步当作双端安装包发布完成。
+2.0.57 预览 DMG 约 117 MiB，超过 Gitee 的 100 MB 单文件限制，**Gitee 二进制镜像未完成**。[下载 2.0.57 预览版](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.57)。当前稳定下载入口保持不变，不能将预览源码同步当作双端安装包发布完成。
 
 ## 一、下载 macOS & Windows 版本
 
