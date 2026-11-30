@@ -20,13 +20,8 @@ Token 仅授权指定账号的 **Cloudflare Tunnel: Edit、Access Apps and Polic
 1. `npm ci`，随后 `npm test`。
 2. 在 Cloudflare Access 配置服务域名的登录保护，记录 Team domain 和应用 AUD。管理员和好友需要可验证邮箱的登录方法，推荐启用 One-time PIN。
 3. 仅对 `/v1/exchange`、`/v1/challenge`、`/v1/refresh` 三个精确机器接口设置 Access Bypass；它们自行校验一次性授权或 Mac 密钥证明。不能对整个服务设置 Bypass。
-4. 在本机私有目录运行：
-
-   ```sh
-   node create-private-config.mjs /absolute/private/path/secrets.json
-   ```
-
-5. 本地填写该私有 JSON：
+4. 先部署未开放路由的 Worker，然后运行 `node initialize-worker-secrets.mjs`。工具在内存中生成缺失的 `INVITE_AES_KEY` 和 `SIGNING_PRIVATE_JWK`，通过标准输入直接写入 Worker Secrets，不生成本地密钥文件；已有密钥会保留。
+5. 在 Cloudflare 控制台该 Worker 的 Settings → Variables and Secrets 中，把以下字段设为 **Secret**：
 
    | 字段 | 内容 |
    | --- | --- |
@@ -38,10 +33,10 @@ Token 仅授权指定账号的 **Cloudflare Tunnel: Edit、Access Apps and Polic
    | `CF_ACCOUNT_ID`、`CF_ZONE_ID` | 自己的账号、Zone 编号 |
    | `REMOTE_ZONE_DOMAIN` | 好友设备使用的域名后缀，需属于该 Zone |
 
-   `INVITE_AES_KEY` 和 `SIGNING_PRIVATE_JWK` 由工具生成，不要手动弱化或公开。轮换它们会使旧的未领取邀请失效。
+   也可以通过 Cloudflare API 直接写入 Worker Secrets。不要生成 `secrets.json`、`.env` 或 `.dev.vars` 来保存实际密钥，不要把密钥放进命令行参数、仓库或安装包。轮换邀请密钥会使旧的未领取邀请失效。
 
-6. 使用本地私有 Wrangler 配置将 Worker 绑定到服务 Custom Domain；当前仓库默认 `workers_dev: false`，不会发布一个未受保护的默认入口。不要把自己的 account、域名和路由配置提交到公共仓库。
-7. 通过 `wrangler secret bulk /absolute/private/path/secrets.json` 上传 Secrets，然后部署。首次部署后先验证未登录请求被拒绝，再邀请好友。
+6. 使用不包含密钥的本地私有 Wrangler 配置将 Worker 绑定到服务 Custom Domain；当前仓库默认 `workers_dev: false`。先完成 Access 保护，再开放公开路由，不要把自己的 account、域名和路由配置提交到公共仓库。
+7. 部署后先验证未登录请求被拒绝，再邀请好友。
 8. 管理员打开 `/admin`，填写好友邮箱并导出文件。好友导入 Mac 客户端，点击“激活好友授权”，在浏览器完成登录，返回应用完成 Mac 绑定。
 9. 启动本机远控，再启用公网远控。客户端每 60 秒刷新最多 5 分钟的租约；授权不可用时公网入口到期关闭，本地回放继续。
 
