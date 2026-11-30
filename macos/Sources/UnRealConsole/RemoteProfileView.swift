@@ -6,6 +6,7 @@ struct RemoteProfileView: View {
     @ObservedObject private var control = RemoteControlModel.shared
     @ObservedObject private var activation = FriendActivation.shared
     @State private var showingSetup = false
+    @State private var showingQRCode = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -42,17 +43,31 @@ struct RemoteProfileView: View {
             HStack {
                 Button("生成控制链接") { control.generateLink() }
                 Button("打开控制网页") { control.openPage() }.disabled(control.link == nil)
-                Button("复制链接") { control.copyLink() }.disabled(control.link == nil)
                 Button("停止远控") { control.stop() }.disabled(!control.running)
             }
             if control.link != nil {
                 Text(control.publicRunning ? "公网 HTTPS 链接" : "本机链接 · 不能在另一台手机上打开")
                     .font(.caption).foregroundStyle(.secondary)
-                Text(control.displayLink).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(control.displayLink).font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: { control.copyLink() }) {
+                        Image(systemName: "doc.on.doc")
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.3)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("复制完整控制链接")
+                    .accessibilityLabel("复制控制链接")
+                }
             }
             if let qr = control.qrImage {
-                Image(nsImage: qr).interpolation(.none).padding(12).background(.white).clipShape(RoundedRectangle(cornerRadius: 12))
-                Text("用随身设备扫码，然后以受邀邮箱登录").font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("显示二维码", isExpanded: $showingQRCode) {
+                    Image(nsImage: qr).interpolation(.none).padding(12).background(.white).clipShape(RoundedRectangle(cornerRadius: 12))
+                    Text("用随身设备扫码，然后以受邀邮箱登录").font(.caption).foregroundStyle(.secondary)
+                }
             }
             HStack {
                 Button("启用公网远控") { control.startPublic() }
@@ -63,5 +78,6 @@ struct RemoteProfileView: View {
         }
         .padding(24).frame(width: 580)
         .sheet(isPresented: $showingSetup) { CloudflareSetupView() }
+        .onChange(of: control.link) { _, _ in showingQRCode = false }
     }
 }

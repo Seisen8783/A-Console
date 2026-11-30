@@ -50,7 +50,7 @@ async function setup() {
     CF_ACCOUNT_ID: "a".repeat(32),
     CF_ZONE_ID: "b".repeat(32),
     CF_API_TOKEN: "fake-only",
-    REMOTE_ZONE_DOMAIN: "phones.example.invalid",
+    REMOTE_ZONE_DOMAIN: "web.service.example.invalid",
   };
   const objects = new Map();
   env.GRANTS = {
@@ -259,6 +259,8 @@ test("complete admin export, friend activation, bound runtime and revocation", a
     });
     assert.equal(runtime.status, 200);
     const value = await runtime.json();
+    assert.equal(value.publicOrigin, `https://mac-${id}.web.service.example.invalid`);
+    assert.equal(f.getIngress().config.ingress[0].hostname, new URL(value.publicOrigin).hostname);
     assert.equal(value.tunnelToken, "fake-scoped-run-token");
     assert.equal(value.email, "friend@example.invalid");
     const paths = f.calls.map((x) => x[1]);

@@ -47,3 +47,9 @@ Token 仅授权指定账号的 **Cloudflare Tunnel: Edit、Access Apps and Polic
 `npm test` 包含密码学、并发领取、跨 Mac 冒领、错误邮箱、重放、撤销、管理权限、资源创建次序，以及 Workers 本地运行时测试。外部 Cloudflare API 的端到端测试使用模拟响应；真实 DNS、Access、Tunnel 和蜂窝网络仍须部署后验收。
 
 Client 和服务端都不提供查看配置原文的入口。邀请文件只保留必要引导地址，其余邀请内容加密签名；这不意味着能隐藏实际网络目的地，或阻止已授权好友主动做代理。
+
+## 域名层级与邮箱登录排查
+
+`REMOTE_ZONE_DOMAIN` 是远控链接的后缀，不必是 Zone 根域；例如填 `web.service.example.com`，生成 `mac-<授权编号>.web.service.example.com`。Zone ID 仍填写拥有它的实际 DNS Zone。上线前确认边缘证书覆盖 `*.web.service.example.com`；普通根域 Universal SSL 不覆盖此层级。修改后缀时，已有授权对应的 Access 应用域名也需迁移，不能仅修改 Secrets 而保留旧应用域名。
+
+管理/激活入口的 Allow 策略应明确选择已配置的 One-time PIN 登录提供方（Login Methods），而不是把 Everyone 当成邮箱验证码匹配规则。单台 Mac 的控制入口仍限制为受邀邮箱。Cloudflare 在邮箱不匹配策略时也可能显示验证码已发送；页面提示不能证明邮件投递。排查时同时检查 Allow 策略、OTP 登录方式及邮件垃圾箱；频繁重发会使旧验证码失效。
