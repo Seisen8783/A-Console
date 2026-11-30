@@ -1,10 +1,10 @@
 # A Console
 
-## macOS 远控开发预览（2.0.57）
+## macOS 远控开发预览（2.0.59）
 
-远控预览源码见 [开发 PR #3](https://github.com/Seisen8783/A-Console/pull/3)，同步 GitHub 和 Gitee 的 `feature/macos-friend-remote` 分支。包含管理员 CF 表单（直接写入 Worker Secrets）、加密好友配置、控制 URL 复制及默认折叠二维码。配对由 Mac 核对允许，无需邮件验证码；配置页显示待配对请求，修复确认框被配置窗口遮挡。网页已接入原生 HEVC 连续视频，iPhone 12 / iOS 27.2 实测约 20–30fps，稳定 60fps、iOS 26 和长时间运行仍待验收。
+远控预览源码见 [开发 PR #3](https://github.com/Seisen8783/A-Console/pull/3)，同步 GitHub 和 Gitee 的 `feature/macos-friend-remote` 分支。包含管理员 CF 表单（直接写入 Worker Secrets）、加密好友配置、控制 URL 复制及默认折叠二维码。配对由 Mac 核对允许，无需邮件验证码；硬件封装记录改用本机私有存储，避免登录钥匙串密码弹窗；配置页显示待配对请求，修复确认框被配置窗口遮挡。网页已接入原生 HEVC 连续视频，iPhone 12 / iOS 27.2 实测约 20–30fps，稳定 60fps、iOS 26 和长时间运行仍待验收。
 
-[2.0.57 预览发布页](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.57)。DMG 约 117 MiB，超过 Gitee 单文件 100 MB 限制，**Gitee 的 2.0.57 二进制镜像未完成**；原有稳定安装包和下载说明保持可用。本机代理造成的 1033 已通过限定服务与隧道直连恢复，远控关闭时公网入口不可用。
+[2.0.59 预览发布页](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.59)。DMG 约 117 MiB，超过 Gitee 单文件 100 MB 限制，**Gitee 的 2.0.59 二进制镜像未完成**；原有稳定安装包和下载说明保持可用。本机代理造成的 1033 已通过限定服务与隧道直连恢复，远控关闭时公网入口不可用。
 
 通过 USB 连接自己的测试 iPhone，在 macOS 或 Windows 上预览和回放 GPX、KMZ 或 KML 轨迹。控制台支持定位到轨迹起点、暂停与继续、调整回放配速和圈数，也可以查看预计完成时间。
 
