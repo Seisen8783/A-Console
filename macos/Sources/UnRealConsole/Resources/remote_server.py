@@ -198,7 +198,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(403, {'error': 'Host rejected'}); return False
         if self.headers.get('Origin') not in (None, self.expected_origin):
             self.reply(403, {'error': 'Origin rejected'}); return False
-        if self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin', 'none'):
+        # A top-level visit to the public pairing page is safe even when opened from another site.
+        # Keep strict fetch metadata checks for APIs, subresources and embedded documents.
+        public_navigation = (public and self.command == 'GET' and self.path == '/'
+                             and self.headers.get('Sec-Fetch-Mode') == 'navigate'
+                             and self.headers.get('Sec-Fetch-Dest') == 'document'
+                             and self.headers.get('Sec-Fetch-Site') in ('same-site', 'cross-site'))
+        if self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin', 'none') and not public_navigation:
             self.reply(403, {'error': 'Cross-site request rejected'}); return False
         return True
     def authorized(self):
