@@ -6,9 +6,15 @@
 
 ## macOS 远控开发预览
 
-macOS 新增管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置导入/备份、生成与复制控制链接、本机手机画面和回放控制。2.0.59 使用 Mac 确认浏览器配对和无邮件邀请激活，修复配对弹窗遮挡，改用本机私有硬件密钥记录避免登录钥匙串弹窗，并接入原生 HEVC 连续视频。iPhone 12 / iOS 27.2 浏览器实测约 20–30fps，稳定 60fps、iOS 26 和长时间验收尚未完成。旧 Access 邮件策略已切换为应用认证，本机代理导致的 1033 已通过限定隧道与服务域名直连恢复。详见[实施状态](docs/macOS-远控实施进度.md)和[自部署说明](cloudflare/README.md)。
+网页远控界面已重新设计，支持浅色、深色、纯黑和手机自适应布局，内置普惠体 3.0；进阶数据设定默认折叠，回放区包含暂停与继续状态。实现位于 `codex/remote-web-redesign`，真机画面与定位仍待验收，现有安装包下载入口暂未更新。
 
-2.0.59 预览 DMG 约 117 MiB，超过 Gitee 的 100 MB 单文件限制，**Gitee 二进制镜像未完成**。[下载 2.0.59 预览版](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.59)。当前稳定下载入口保持不变，不能将预览源码同步当作双端安装包发布完成。
+macOS 新增管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置导入/备份、生成与复制控制链接、本机手机画面和回放控制。2.0.60 使用 Mac 确认浏览器配对和无邮件邀请激活，修复配对弹窗遮挡，改用本机私有硬件密钥记录避免登录钥匙串弹窗，并接入原生 HEVC 连续视频。iPhone 12 / iOS 27.2 浏览器实测约 20–30fps，稳定 60fps、iOS 26 和长时间验收尚未完成。旧 Access 邮件策略已切换为应用认证，本机代理导致的 1033 已通过限定隧道与服务域名直连恢复。详见[实施状态](docs/macOS-远控实施进度.md)和[自部署说明](cloudflare/README.md)。
+
+2.0.60 预览 DMG 约 188 MiB，超过 Gitee 的 100 MB 单文件限制，**Gitee 二进制镜像未完成**。[下载 2.0.60 预览版](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.60)。当前稳定下载入口保持不变，不能将预览源码同步当作双端安装包发布完成。
+
+网页已按桌面控制台改为深色三栏布局，加入轨迹预览、可拖动进度条，以及配速、圈数/公里数、坐标基准、上报口径、偏移、单圈中线和校园跑预设。手机画面支持点击、长按和手势滑动；主屏幕按钮两侧提供圆形左右滑动按钮，并保留文本发送。浏览器可导入 4 MB 以内的 GPX/KML/KMZ/XML 轨迹。远控始终绑定启动时选择的 USB 设备，切换设备需在 Mac 停止并重新生成控制链接。
+
+Cloudflare Tunnel 不提供按月 GB 计量的免费流量包，但公网域名路由的实时视频受 [Cloudflare 视频传输条款](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/delivering-videos-with-cloudflare/)约束，不能视为无限免费的公网视频服务；私网路由的规则不同。配套 Worker 等资源按各自套餐计费。
 
 ## 一、下载 macOS & Windows 版本
 

@@ -1,28 +1,32 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>A Console 远程控制</title><link rel="stylesheet" href="/app.css"></head>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>A Console 远程控制</title><link rel="stylesheet" href="/app.css">
+<script>try{const t=localStorage.getItem('ac-appearance');if(['light','dark','black'].includes(t))document.documentElement.dataset.theme=t}catch{}</script>
+</head>
 <body><main>
-<header class="titlebar"><b>A Console</b><span id="notice" role="status">正在连接 Mac…</span></header>
-<section id="pairing" hidden><h2>连接这台 Mac</h2><p>首次连接需要在 Mac 上确认，配对后此浏览器会被记住 30 天。</p><form id="pair-form"><input id="browser-name" aria-label="浏览器名称" maxlength="60" placeholder="给此浏览器起个名字" value="我的随身设备"><button id="pair-button">请求配对</button></form><p id="pair-status" role="status"></p></section>
+<header class="titlebar"><b>A Console</b><div class="connection"><i aria-hidden="true"></i><span id="notice" role="status">正在连接 Mac…</span></div><select id="appearance" aria-label="外观"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option><option value="black">纯黑</option></select></header>
+<section id="pairing" hidden><div class="pair-symbol" aria-hidden="true">⌘</div><h1>连接这台 Mac</h1><form id="pair-form"><label for="browser-name">浏览器名称</label><input id="browser-name" maxlength="60" placeholder="浏览器名称" value="我的随身设备"><button id="pair-button" class="primary">请求配对</button></form><p id="pair-status" role="status"></p></section>
 <div class="layout" id="controls" hidden>
 <aside class="sidebar">
-<div class="section-title"><h2>USB 设备</h2><button data-action="refresh" aria-label="刷新设备列表" title="刷新设备列表">↻</button></div><p id="device">—</p><p id="device-detail" class="hint"></p>
-<h2>轨迹文件</h2><select id="track-source" aria-label="轨迹来源"><option value="bundled">默认路径</option><option value="localFile">本地导入…</option></select><input id="track-file" type="file" accept=".gpx,.kml,.kmz,.xml" hidden>
-<label class="row">坐标基准<select id="coordinateSystem" data-setting><option value="wgs84">WGS-84</option><option value="gcj02">GCJ-02</option><option value="bd09">BD-09</option></select></label>
-<label class="row">上报口径<select id="reportAlignment" data-setting><option value="asIs">原样</option><option value="pullBackOneDatum">回退一个基准</option></select></label>
-<details><summary>标定偏移（米）</summary><label class="row">东向<input id="east" data-setting type="number" step="0.1"></label><label class="row">北向<input id="north" data-setting type="number" step="0.1"></label></details>
-<label class="row" id="pace-row">回放配速<input id="pace" data-setting maxlength="5" placeholder="7:29" aria-label="回放配速，分秒"><span class="hint">分/公里</span></label>
-<label id="centerline-row" class="check"><input id="centerline" data-setting type="checkbox">使用单圈中线</label><p id="loop-detail" class="hint"></p>
-<div class="row"><select id="lengthMode" data-setting aria-label="长度计量"><option value="laps">总圈数</option><option value="kilometers">公里数</option></select><input id="length" data-setting type="number" min="1" max="99" step="1" aria-label="回放长度"><span id="length-unit">圈</span></div>
-<button class="wide" data-action="campus">⚑ 校园跑模式</button><p id="setting-error" class="warning" role="status"></p>
-<div class="sidebar-bottom"><p id="pending" class="warning"></p><button id="dismiss-pending" data-action="dismissPending">忽略待重置提醒</button><button class="wide" data-action="anchor">⌖ 接管定位权限</button><button class="wide" data-action="restore">重置位置</button></div>
+<section class="settings-section"><div class="section-title"><h2>USB 设备</h2><button class="icon-button" data-action="refresh" aria-label="刷新设备列表" title="刷新设备列表">↻</button></div><div class="device-card"><svg viewBox="0 0 24 24" width="20" height="24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/></svg><div><p id="device">—</p><p id="device-detail" class="hint"></p></div></div></section>
+<section class="settings-section"><h2>轨迹文件</h2><label class="row" id="pace-row"><span>回放配速</span><div class="input-unit"><input id="pace" data-setting maxlength="5" placeholder="7:29" aria-label="回放配速，分秒"><span>分/公里</span></div></label>
+<div class="row length-row"><select id="lengthMode" data-setting aria-label="长度计量"><option value="laps">总圈数</option><option value="kilometers">公里数</option></select><div class="input-unit"><input id="length" data-setting type="number" min="1" max="99" step="1" aria-label="回放长度"><span id="length-unit">圈</span></div></div>
+<details class="advanced"><summary>进阶数据设定<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></summary><div class="advanced-fields">
+<label class="row"><span>轨迹来源</span><select id="track-source" aria-label="轨迹来源"><option value="bundled">默认路径</option><option value="localFile">本地导入…</option></select></label><input id="track-file" type="file" accept=".gpx,.kml,.kmz,.xml" hidden>
+<label class="row"><span>坐标基准</span><select id="coordinateSystem" data-setting><option value="wgs84">WGS-84</option><option value="gcj02">GCJ-02</option><option value="bd09">BD-09</option></select></label>
+<label class="row"><span>上报口径</span><select id="reportAlignment" data-setting><option value="asIs">原样</option><option value="pullBackOneDatum">回退一个基准</option></select></label>
+<div class="offset-fields"><span class="field-label">标定偏移</span><label class="input-unit"><span>东</span><input id="east" data-setting type="number" step="0.1" aria-label="东向偏移，米"></label><label class="input-unit"><span>北</span><input id="north" data-setting type="number" step="0.1" aria-label="北向偏移，米"></label></div>
+<label id="centerline-row" class="check"><span>使用单圈中线</span><input id="centerline" data-setting type="checkbox" role="switch"></label><p id="loop-detail" class="hint"></p></div></details><p id="setting-error" class="warning" role="status"></p></section>
+<div class="sidebar-bottom"><p id="pending" class="warning"></p><button id="dismiss-pending" data-action="dismissPending">忽略待重置提醒</button><div class="device-actions"><button data-action="anchor">接管定位权限</button><button data-action="restore">重置位置</button></div></div>
 </aside>
-<section class="workspace"><div class="section-title"><h1>轨迹回放</h1><span id="summary" class="hint">—</span></div><p id="route" class="hint">—</p>
-<div class="route-stage"><svg id="route-map" viewBox="0 0 1000 650" role="img" aria-label="轨迹预览"><path id="route-path"/><circle id="route-dot" r="6" visibility="hidden"/></svg><p id="empty-route" class="hint">请载入轨迹</p></div>
+<section class="workspace"><div class="workspace-heading"><div><h1>轨迹回放</h1><p id="route" class="hint">—</p></div><span id="summary" class="hint">—</span></div>
+<div class="route-stage"><svg id="route-map" viewBox="0 0 1000 650" role="img" aria-label="轨迹预览"><path id="route-path"/><g id="route-start" visibility="hidden"><circle r="7"/><text x="16" y="5">起点</text></g><path id="route-direction" d="M-16-12 0 0-16 12" visibility="hidden"/><circle id="route-dot" r="6" visibility="hidden"/></svg><p id="empty-route" class="hint">请载入轨迹</p></div>
+<div class="metrics"><div><span>已模拟</span><strong id="metric-distance">—</strong></div><div><span>配速</span><strong id="metric-pace">—</strong></div><div><span>总时长</span><strong id="metric-duration">—</strong></div><div><span>轨迹点</span><strong id="metric-points">—</strong></div></div>
 <div class="timeline"><input id="progress" type="range" min="0" max="1" step="0.1" value="0" disabled aria-label="调整回放进度"><div class="section-title hint"><span id="time">00:00 / 00:00</span><span id="distance">—</span></div></div>
-<footer><p id="status" role="status">—</p><div class="actions"><button data-action="restart">从起点重播</button><button data-action="start">▶ 开始回放</button><button data-action="pause" hidden>Ⅱ 暂停回放</button><button data-action="resume" hidden>▶ 继续回放</button></div></footer></section>
-<section class="phone"><div class="section-title"><h2 id="phone-title">iPhone</h2><span class="hint">远程屏幕</span></div><div class="phone-frame"><img id="screen" alt="iPhone 画面" draggable="false"><canvas id="video" aria-label="iPhone 实时视频" hidden></canvas></div>
+<footer><p id="status" role="status">—</p><div class="actions"><button class="quiet" data-action="restart">从起点重播</button><button class="primary" data-action="start">开始回放</button><button class="primary" data-action="pause" hidden>暂停回放</button><button class="primary" data-action="resume" hidden>继续回放</button></div></footer></section>
+<section class="phone"><div class="section-title"><h2 id="phone-title">iPhone</h2><label class="check hint"><span>实时画面</span><input id="watch" type="checkbox" role="switch" checked></label></div><div class="phone-preview"><div class="phone-frame"><img id="screen" alt="iPhone 画面" draggable="false" hidden><canvas id="video" aria-label="iPhone 实时视频" hidden></canvas></div></div>
 <p id="video-stats" class="hint" role="status">正在准备实时画面</p>
-<div class="phone-actions"><button id="swipe-left" class="circle" aria-label="向左滑动" title="向左滑动" disabled>←</button><button id="home" class="home" disabled><span aria-hidden="true">▦</span> 主屏幕</button><button id="swipe-right" class="circle" aria-label="向右滑动" title="向右滑动" disabled>→</button></div>
-<form id="typing"><input id="text" maxlength="2000" placeholder="输入到手机当前文本框" aria-label="发送到手机的文本" autocomplete="off"><button id="send-text" disabled>发送</button></form><label class="check hint"><input id="watch" type="checkbox" checked>实时画面（目标 60fps）</label><p class="hint footnote">可在画面上点击、长按或滑动。关闭网页后，Mac 将继续回放。</p></section>
+<div class="phone-actions"><button id="swipe-left" class="icon-button" aria-label="向左滑动" title="向左滑动" disabled>←</button><button id="home" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 9 7-6 7 6v8h-5v-5H8v5H3Z"/></svg>主屏幕</button><button id="swipe-right" class="icon-button" aria-label="向右滑动" title="向右滑动" disabled>→</button></div>
+<form id="typing"><input id="text" maxlength="2000" placeholder="输入到手机" aria-label="发送到手机的文本" autocomplete="off"><button id="send-text" disabled>发送</button></form></section>
 </div></main><script src="/app.js"></script></body></html>
