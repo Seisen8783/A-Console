@@ -44,6 +44,8 @@ app="$stage/A Console.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin_dir/UnRealConsole" "$app/Contents/MacOS/UnRealConsole"
 ditto "$bin_dir/UnRealConsole_UnRealConsole.bundle" "$app/Contents/Resources/UnRealConsole_UnRealConsole.bundle"
+# SwiftPM copies VERSION after the next build number is reserved; keep the UI on this app's version.
+printf '%s\n' "$current_version" > "$app/Contents/Resources/UnRealConsole_UnRealConsole.bundle/Contents/Resources/VERSION"
 
 # Use verified build tools for the app executable's architecture.
 uv_version=0.13.10
@@ -157,6 +159,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+"$python" "$repo_dir/tools/verify_public_bundle.py" "$app"
 
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

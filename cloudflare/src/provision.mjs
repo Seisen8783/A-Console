@@ -11,11 +11,12 @@ export async function cf(env, path, method = "GET", body, fetcher = fetch) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(15000),
   });
+  if (method === "DELETE" && r.status === 404) return null;
   const v = await r.json();
   if (!r.ok || v.success !== true) throw Error("Cloudflare operation failed");
   return v.result;
 }
-async function list(env, path, fetcher) {
+export async function list(env, path, fetcher) {
   let all = [];
   for (let page = 1; page <= 20; page++) {
     const rows = await cf(
@@ -42,7 +43,7 @@ export async function provision(env, g, port, stored, save, fetcher = fetch) {
     !/^[a-z0-9.-]+$/.test(env.REMOTE_ZONE_DOMAIN || "")
   )
     throw Error("Invalid provisioning configuration");
-  const resources = { ...stored },
+  const resources = { ...stored, dnsHost: `mac-${g.id}.${env.REMOTE_ZONE_DOMAIN}` },
     base = `accounts/${env.CF_ACCOUNT_ID}`,
     name = `A Console ${g.id}`,
     hostname = `mac-${g.id}.${env.REMOTE_ZONE_DOMAIN}`;
@@ -107,6 +108,12 @@ export async function provision(env, g, port, stored, save, fetcher = fetch) {
       fetcher,
     );
     resources.dnsId = dns.id;
+    resources.dnsHost = hostname;
+    await save(resources);
+  }
+  if (!resources.dnsId) {
+    resources.dnsId = records[0]?.id || resources.dnsId;
+    resources.dnsHost = hostname;
     await save(resources);
   }
   const token = await cf(
@@ -146,5 +153,23 @@ export async function revokeResources(env, resources, fetcher = fetch) {
       undefined,
       fetcher,
     );
+  }
+}
+
+// Delete only resource IDs owned by this grant; tolerate already deleted resources on alarm retries.
+export async function deleteResources(env, resources, fetcher = fetch) {
+  const base = `accounts/${env.CF_ACCOUNT_ID}/cfd_tunnel`;
+  let dnsId = resources.dnsId;
+  if (!dnsId && resources.dnsHost && resources.tunnelId) {
+    const records = await list(env, `zones/${env.CF_ZONE_ID}/dns_records?name=${resources.dnsHost}`, fetcher);
+    const owned = records.filter(r => r.name === resources.dnsHost && r.type === "CNAME" && r.content === resources.tunnelId + ".cfargotunnel.com");
+    for (const record of owned)
+      await cf(env, `zones/${env.CF_ZONE_ID}/dns_records/${record.id}`, "DELETE", undefined, fetcher);
+  }
+  if (dnsId)
+    await cf(env, `zones/${env.CF_ZONE_ID}/dns_records/${resources.dnsId}`, "DELETE", undefined, fetcher);
+  if (resources.tunnelId) {
+    await cf(env, `${base}/${resources.tunnelId}/connections`, "DELETE", undefined, fetcher);
+    await cf(env, `${base}/${resources.tunnelId}`, "DELETE", undefined, fetcher);
   }
 }

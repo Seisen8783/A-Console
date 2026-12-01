@@ -17,7 +17,7 @@ struct CloudflareSetupView: View {
                 Button(savedAdminURL == nil ? "取消" : "完成") { dismiss() }.disabled(saving)
             }
             if let savedAdminURL {
-                Label("配置已写入 Worker Secrets", systemImage: "checkmark.circle.fill")
+                Label("配置已写入 Worker Secrets，访问统计路由已就绪", systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
                 Text("本机未保存配置原文或 Token。现在可以打开好友管理页，以此 Mac 的管理员身份验证，为自己或好友导出邀请文件，再回到这里导入。")
                     .foregroundStyle(.secondary)

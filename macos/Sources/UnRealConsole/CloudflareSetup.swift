@@ -58,7 +58,7 @@ enum CloudflareSetupError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .input(let message): return message
-        case .permission: return "Cloudflare 拒绝操作，请检查部署 Token 的 Workers Scripts 编辑权限和账号范围。"
+        case .permission: return "Cloudflare 拒绝操作，请检查部署 Token 的 Workers Scripts、Workers Routes 编辑权限和账号 / Zone 范围。"
         case .service: return "Cloudflare 返回异常，请检查 Worker 是否已部署。"
         case .network: return "连接 Cloudflare 失败，请检查网络后重试。"
         }
@@ -90,9 +90,14 @@ struct CloudflareSetupClient {
     func save(_ input: CloudflareSetup) async throws {
         let value = try input.validated()
         let endpoint = URL(string: "https://api.cloudflare.com/client/v4/accounts/\(value.accountID)/workers/scripts/\(value.worker)/secrets")!
-        func request(_ secret: (String, String)? = nil) async throws -> Any {
-            var request = URLRequest(url: endpoint, timeoutInterval: 30)
-            request.httpMethod = secret == nil ? "GET" : "PUT"
+        func request(_ secret: (String, String)? = nil, routes: Bool = false, route: [String: String]? = nil) async throws -> Any {
+            let target = routes ? URL(string: "https://api.cloudflare.com/client/v4/zones/\(value.zoneID)/workers/routes")! : endpoint
+            var request = URLRequest(url: target, timeoutInterval: 30)
+            request.httpMethod = routes ? (route == nil ? "GET" : "POST") : (secret == nil ? "GET" : "PUT")
+            if let route {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: route)
+            }
             request.setValue("Bearer " + value.deploymentToken, forHTTPHeaderField: "Authorization")
             if let (name, text) = secret {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -142,6 +147,18 @@ struct CloudflareSetupClient {
             object["ext"] = true
             object["key_ops"] = ["sign"]
             secrets.append(("SIGNING_PRIVATE_JWK", String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)))
+        }
+        // Route through this Worker before the Tunnel so visits count even while the Mac is offline.
+        let patterns = ["https://*.\(value.remoteDomain)/", "https://*.\(value.remoteDomain)/api/public-visit*"]
+        guard let routes = try await request(routes: true) as? [[String: Any]] else { throw CloudflareSetupError.service }
+        for pattern in patterns {
+            if let existing = routes.first(where: { $0["pattern"] as? String == pattern }) {
+                guard existing["script"] as? String == value.worker else {
+                    throw CloudflareSetupError.input("设备域名已有其他 Worker 路由，请先检查 Cloudflare 路由配置。")
+                }
+            } else {
+                _ = try await request(routes: true, route: ["pattern": pattern, "script": value.worker])
+            }
         }
         // Preserve existing invitation keys. Rotating them would invalidate outstanding invitations.
         for secret in secrets { _ = try await request(secret) }

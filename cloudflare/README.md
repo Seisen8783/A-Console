@@ -37,3 +37,28 @@ Cloudflare 的服务端授权仍有最长五分钟租约，Mac 每 60 秒续期�
 测试覆盖真实 Workers/SQLite Durable Object 运行时、管理员签名/票据重放、邀请篡改、跨 Mac 冒领、同 Mac 激活恢复、浏览器批准/拒绝/撤销、跨手机隔离、会话与云端租约过期，以及错误来源和限流。模拟 API 与本地运行时测试不代替真实公网和蜂窝网络验收。
 
 2.0.59 起硬件封装的密钥记录与授权编号保存到用户私有目录，不再日常读取登录钥匙串。旧项目只尝试禁止交互的静默读取，被系统拒绝时保留原文件并提示；重新绑定后禁用旧钥匙串回退。硬件密钥仍受 Secure Enclave 约束，CF API 凭据仍只在 Worker Secrets。管理员、CF 所有者仍可通过其管理权限变更授权；本方案不声称防止已授权用户主动转发控制。
+
+## 一次申请、机器绑定与闲置回收
+
+- macOS 的“申请公网地址”在首次成功取得公网地址后变为灰色“公网地址已绑定”。绑定按服务域名保存于本机硬件加密私有记录，删除、重新导入配置和重启应用不会解除绑定；“连接固定公网地址”只连接已有地址。
+- Worker 按 Mac 的 Secure Enclave 设备公钥指纹串行登记首个授权。同一硬件身份并发激活、导入不同邀请均复用首个授权；其他 Mac 不能领取已绑定邀请。现有旧版授权在首次签名续租时登记。
+- 子域名首次创建时开始 30 天计时。公网控制页访问会更新最后访问时间；控制页可见期间每小时上报一次使用情况。续租、管理查询和每日巡检不延长时间。视频、画面轮询和控制请求直接经过 Tunnel，不逐帧经过 Worker。
+- 每个授权的 Durable Object Alarm 到期后删除该授权的 DNS 记录、断开 Tunnel 连接并删除 Tunnel。清理失败保留“清理中”状态，每小时重试；404 视为资源已删除。清理后保留设备绑定，旧邀请和后台续租不会重建资源。
+- 每日 Cron 为升级前的旧 Tunnel 补建 Alarm。由于历史版本没有记录公网访问时间，旧记录从首次巡检起享有完整 30 天过渡期；重复巡检不重置计时。
+
+部署须同步 Worker 代码、Cron 和访问路由：在现有私有 Wrangler 配置保留服务 Custom Domain，并添加以下 **Zone Routes**（替换为实际后缀与 Zone ID），同时合入仓库 `triggers` 配置。不能将设备地址设为 Worker Custom Domain，否则会覆盖 Tunnel 原站。
+
+```json
+{
+  "routes": [
+    { "pattern": "service.example.com", "custom_domain": true },
+    { "pattern": "https://*.devices.example.com/", "zone_id": "<ZONE_ID>" },
+    { "pattern": "https://*.devices.example.com/api/public-visit*", "zone_id": "<ZONE_ID>" }
+  ],
+  "triggers": { "crons": ["17 3 * * *"] }
+}
+```
+
+新版 macOS“填写配置”会用本次部署 Token 创建这两个访问路由；部署 Token 需要 Workers Scripts 编辑权限和对应 Zone 的 Workers Routes 编辑权限，运行 Token 仍只需 Tunnel / DNS 编辑权限。已有相同路由会复用，指向其他 Worker 的同名路由会报错，不覆盖。已有 WAF 规则须允许控制页及 `/api/public-visit`。只部署源码而没有配置访问路由，会使访问时间无法更新；上线前必须验证实际公网访问能成功上报。
+
+自动化测试使用推进时钟和模拟 Cloudflare API 验证 30 天边界、并发绑定、续租不延期、资源删除、失败重试与旧记录迁移；不代表生产环境已经历 30 天验收。

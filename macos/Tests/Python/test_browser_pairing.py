@@ -58,6 +58,18 @@ class BrowserPairingTests(unittest.TestCase):
         self.assertEqual(self.fetch('/api/phone',{'action':'home','requestId':'a','clientId':'browser'})[0],401)
         self.assertEqual(self.host.commands,[])
         self.assertEqual(self.fetch('/')[0],200)
+    def testPublicTopLevelNavigationFromAnotherSiteLoadsOnlyPairingPage(self):
+        for site in ['same-site', 'cross-site']:
+            headers = {'Sec-Fetch-Site': site, 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
+            self.assertEqual(self.fetch('/', headers=headers)[0], 200)
+            for path in ['/api/state', '/api/pair/challenge', '/app.js']:
+                self.assertEqual(self.fetch(path, headers=headers)[0], 403)
+            self.assertEqual(self.fetch('/', headers={**headers, 'Sec-Fetch-Dest': 'iframe'})[0], 403)
+            self.assertEqual(self.fetch('/', headers={**headers, 'Sec-Fetch-Mode': 'cors'})[0], 403)
+            self.assertEqual(self.fetch('/', origin='https://attacker.invalid', headers=headers)[0], 403)
+            self.assertEqual(self.fetch('/api/phone', {'action': 'home'}, headers=headers)[0], 403)
+        self.assertEqual(self.host.commands, [])
+
     def testExplicitMacApprovalIssuesSecureCookieAndAllowsState(self):
         private,public=keys();status,asked,_=self.ask(private,public);self.assertEqual(status,200)
         self.assertEqual(self.poll(private,asked['id'])[1]['state'],'pending')

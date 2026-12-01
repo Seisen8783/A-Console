@@ -31,6 +31,8 @@ struct RemoteProfileView: View {
                     Text(profile.invitation.map { activation.hasGrant($0) } == true ? "已绑定本机" : "未激活")
                         .font(ConsoleFonts.regular(11)).foregroundStyle(.secondary)
                     Divider()
+                    Text("公网地址与此 Mac 硬件身份绑定；连续 30 天未访问将自动清理子域名和隧道。")
+                        .font(ConsoleFonts.regular(11)).foregroundStyle(.secondary)
                     HStack {
                         Button("导出加密备份") { profile.exportBackup() }
                             .disabled(profile.name == nil || !profile.canExportBackup || profile.loading)
@@ -39,7 +41,7 @@ struct RemoteProfileView: View {
                     }
                     HStack {
                         Button("激活好友授权") { if let invitation = profile.invitation { activation.begin(invitation) } }
-                            .disabled(profile.name == nil || activation.activating || profile.loading)
+                            .disabled(profile.name == nil || activation.activating || profile.loading || profile.invitation.map { activation.hasGrant($0) } == true)
                         Button("管理好友") { administration.open(profile.invitation?.enrollmentURL) }.disabled(administration.busy)
                     }
                 }
@@ -50,22 +52,22 @@ struct RemoteProfileView: View {
                         Text(control.statusLabel).foregroundStyle(.secondary)
                     }
                     HStack {
-                        Text(control.displayLink.isEmpty ? "—" : control.displayLink).lineLimit(1).textSelection(.enabled)
+                        Text(activation.publicAddress(for: profile.invitation)?.absoluteString ?? (control.link == nil ? "—" : control.displayLink)).lineLimit(1).textSelection(.enabled)
                         Spacer()
                         Button { control.copyLink() } label: { Image(systemName: "doc.on.doc") }
-                            .buttonStyle(.plain).disabled(control.link == nil || control.publicConnecting).help("复制控制链接")
+                            .buttonStyle(.plain).disabled((control.link == nil && activation.publicAddress(for: profile.invitation) == nil) || control.publicConnecting).help("复制控制链接")
                     }.padding(8).background(palette.field, in: RoundedRectangle(cornerRadius: 8))
                     HStack {
-                        Button(control.starting || control.publicConnecting || (control.running && control.link == nil) ? "正在生成…" : "生成控制链接") {
+                        Button(activation.publicAddress(for: profile.invitation) != nil ? "公网地址已绑定" : (control.starting || control.publicConnecting ? "正在申请…" : "申请公网地址")) {
                             control.generateLink()
                         }
-                        .disabled(profile.loading || control.starting || control.publicConnecting || (control.running && control.link == nil))
+                        .disabled(profile.loading || control.starting || control.publicConnecting || activation.publicAddress(for: profile.invitation) != nil || profile.invitation.map { !activation.hasGrant($0) } != false)
                         .buttonStyle(ConsoleButtonStyle(primary: true))
-                        Button("打开控制网页") { control.openPage() }.disabled(control.link == nil || control.publicConnecting)
+                        Button("打开控制网页") { control.openPage() }.disabled((control.link == nil && activation.publicAddress(for: profile.invitation) == nil) || control.publicConnecting)
                     }
                     HStack {
-                        Button("启用公网远控") { control.startPublic() }
-                            .disabled(!control.running || control.publicRunning || control.publicConnecting || profile.invitation.map { !activation.hasGrant($0) } != false)
+                        Button("连接固定公网地址") { control.connectPublic() }
+                            .disabled(control.starting || control.publicRunning || control.publicConnecting || activation.publicAddress(for: profile.invitation) == nil)
                         Button("停止远控") { control.stop() }.disabled(!control.running && !control.starting)
                     }
                 }

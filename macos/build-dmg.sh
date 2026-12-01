@@ -43,6 +43,8 @@ cat > "$installer_app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+"$app/Contents/Resources/python/bin/python3" "$root/tools/verify_public_bundle.py" "$installer_app"
+
 codesign --force --sign - "$installer_app"
 codesign --verify --strict "$installer_app"
 codesign --verify --strict "$installer_app/Contents/Resources/Payload/A Console.app"

@@ -213,3 +213,14 @@ $('pair-form').onsubmit=async e=>{
 };
 (async()=>{try{if(token){showControls();}else{const s=await api('/api/pair/session');if(s.paired)showControls();else showPairing();}}catch(e){$('notice').textContent=e.message;}})();
 setInterval(state,2000);screen();
+
+// Keep idle cleanup tied to browser use, including a page left open for a long session.
+// Video and control polling stay on the Tunnel and do not consume Worker requests.
+function recordPublicVisit() {
+  if (location.protocol === 'https:' && document.visibilityState === 'visible') {
+    fetch('/api/public-visit', {method: 'POST', cache: 'no-store', keepalive: true}).catch(() => {});
+  }
+}
+recordPublicVisit();
+setInterval(recordPublicVisit, 60 * 60 * 1000);
+document.addEventListener('visibilitychange', recordPublicVisit);

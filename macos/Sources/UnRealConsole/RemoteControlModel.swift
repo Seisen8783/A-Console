@@ -461,7 +461,11 @@ final class RemoteControlModel: ObservableObject {
               let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: 180, height: 180))
     }
+    func connectPublic() {
+        if running { startPublic() } else { autoConnectPublic = true; start() }
+    }
     func generateLink() {
+        guard FriendActivation.shared.publicAddress(for: RemoteProfileModel.shared.invitation) == nil else { return }
         if running {
             if publicRunning {
                 message = "公网控制链接已生成"
@@ -478,12 +482,14 @@ final class RemoteControlModel: ObservableObject {
         }
     }
     func copyLink() {
-        guard let link else { return }
+        guard let address = FriendActivation.shared.publicAddress(for: RemoteProfileModel.shared.invitation) ?? link else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(link.absoluteString, forType: .string)
+        NSPasteboard.general.setString(address.absoluteString, forType: .string)
         message = publicRunning ? "已复制公网控制链接" : "已复制本机控制链接，仅可在这台 Mac 打开"
     }
-    func openPage() { if let link { NSWorkspace.shared.open(link) } }
+    func openPage() {
+        if let address = FriendActivation.shared.publicAddress(for: RemoteProfileModel.shared.invitation) ?? link { NSWorkspace.shared.open(address) }
+    }
     func stop() {
         generation = UUID()
         starting = false
