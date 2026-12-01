@@ -100,12 +100,30 @@ final class RemoteProfileModel: ObservableObject {
         let codec = codec
         defer { loading = false }
         do {
-            let (value, encrypted) = try await Task.detached { () throws -> (StoredRemoteProfile, Data) in
+            let data = try await Task.detached { () throws -> Data in
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
-                let value = try codec.decodeImport(handle.read(upToCount: ProfileCodec.limit + 1) ?? Data())
+                return try handle.read(upToCount: ProfileCodec.limit + 1) ?? Data()
+            }.value
+            var recoveryKey: String?
+            if let header = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               header["format"] as? String == "aconsole.portable-backup" {
+                let alert = NSAlert()
+                alert.messageText = "恢复密钥"
+                let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+                input.placeholderString = "恢复密钥"
+                alert.accessoryView = input
+                alert.addButton(withTitle: "恢复")
+                alert.addButton(withTitle: "取消")
+                alert.window.initialFirstResponder = input
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                recoveryKey = input.stringValue
+            }
+            let importKey = recoveryKey
+            let (value, encrypted) = try await Task.detached { () throws -> (StoredRemoteProfile, Data) in
+                let value = try codec.decodeImport(data, recoveryKey: importKey)
                 return (value, try codec.encodeStored(value))
             }.value
             if let existing = records.first(where: { $0.value.invitation == value.invitation }) {
@@ -129,7 +147,8 @@ final class RemoteProfileModel: ObservableObject {
             message = value.canExportBackup
                 ? "配置已加密保存，请激活授权后在 Mac 上确认浏览器配对"
                 : "已从加密备份恢复配置；导入的备份不可再次导出"
-        } catch { message = "导入失败：配置无效、版本不兼容或旧密钥尚未迁移" }
+        } catch let error as ProfileError { message = "导入失败：" + (error.errorDescription ?? "配置无效") }
+        catch { message = "导入失败：配置无效、版本不兼容或旧密钥尚未迁移" }
     }
     func chooseImport() {
         let panel = NSOpenPanel()
@@ -146,7 +165,27 @@ final class RemoteProfileModel: ObservableObject {
         panel.allowedContentTypes = [UTType(filenameExtension: "acfriend") ?? .data]
         panel.nameFieldStringValue = "AConsole-backup.acfriend"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        _ = writeBackup(to: url)
+        _ = writePortableBackup(to: url)
+    }
+    @discardableResult
+    func writePortableBackup(to url: URL) -> Bool {
+        guard let record = records[selectedID], record.canExportBackup else {
+            message = "导入的备份不可再次导出"; return false
+        }
+        do {
+            let backup = try codec.encodePortableBackup(record)
+            let keyURL = url.deletingPathExtension().appendingPathExtension("recovery-key-" + UUID().uuidString.prefix(8) + ".txt")
+            guard FileManager.default.createFile(atPath: keyURL.path,
+                contents: Data((backup.recoveryKey + "\n").utf8), attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try backup.data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            message = "已导出可跨 Mac 恢复的加密备份，恢复密钥已单独保存到同一文件夹"
+            return true
+        } catch {
+            message = "无法导出备份，请检查目标目录权限"; return false
+        }
     }
     @discardableResult
     func writeBackup(to url: URL) -> Bool {

@@ -27,6 +27,29 @@ final class RemoteProfileTests: XCTestCase {
         let second = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
         XCTAssertThrowsError(try second.decode(first.encodeBackup(invitation())))
     }
+    func testPortableBackupRestoresWithRecoveryKeyOnDifferentMachine() throws {
+        let first = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
+        let second = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
+        let original = invitation()
+        let backup = try first.encodePortableBackup(.init(invitation: original, canExportBackup: true))
+        let restored = try second.decodeImport(backup.data, recoveryKey: backup.recoveryKey)
+        XCTAssertEqual(restored.invitation, original)
+        XCTAssertFalse(restored.canExportBackup)
+        XCTAssertFalse(String(decoding: backup.data, as: UTF8.self).contains(backup.recoveryKey))
+        XCTAssertFalse(String(decoding: backup.data, as: UTF8.self).contains(original.enrollmentURL.absoluteString))
+        XCTAssertThrowsError(try second.decodeImport(backup.data))
+        XCTAssertThrowsError(try second.decodeImport(backup.data, recoveryKey: Data(repeating: 0, count: 32).base64EncodedString()))
+    }
+    func testPortableBackupRejectsTamperingAndReExport() throws {
+        let codec = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
+        XCTAssertThrowsError(try codec.encodePortableBackup(.init(invitation: invitation(), canExportBackup: false)))
+        let backup = try codec.encodePortableBackup(.init(invitation: invitation(), canExportBackup: true))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup.data) as? [String: Any])
+        var sealed = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(json["sealed"] as? String)))
+        sealed[sealed.count - 1] ^= 1
+        json["sealed"] = sealed.base64EncodedString()
+        XCTAssertThrowsError(try codec.decodeImport(JSONSerialization.data(withJSONObject: json), recoveryKey: backup.recoveryKey))
+    }
     func testTamperingFailsAuthentication() throws {
         let codec = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
         let data = try codec.encodeBackup(invitation())
