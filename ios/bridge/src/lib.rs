@@ -602,25 +602,28 @@ fn open_usb_provider(udid: Option<String>, timeout: Duration) -> Result<UsbmuxdP
         .enable_all()
         .build()
         .map_err(|e| BridgeError::new(ac_status::AC_ERR_UNREACHABLE, format!("runtime error: {e}")))?;
-    rt.block_on(tokio::time::timeout(timeout, async {
-        let mut usbmuxd = UsbmuxdConnection::default()
-            .await
-            .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_UNREACHABLE))?;
-        let devices = usbmuxd
-            .get_devices()
-            .await
-            .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_UNREACHABLE))?;
-        let device = devices
-            .into_iter()
-            .filter(|d| matches!(d.connection_type, Connection::Usb))
-            .find(|d| match &udid {
-                Some(target) => d.udid == *target,
-                None => true,
-            })
-            .ok_or_else(|| BridgeError::new(ac_status::AC_ERR_UNREACHABLE, "no matching USB iPhone found"))?;
-        Ok::<_, BridgeError>(device.to_provider(UsbmuxdAddr::default(), "a-console-cli"))
-    }))
-    .unwrap_or_else(|_| Err(BridgeError::new(ac_status::AC_ERR_TIMEOUT, "usbmuxd lookup timed out")))
+    rt.block_on(async {
+        tokio::time::timeout(timeout, async {
+            let mut usbmuxd = UsbmuxdConnection::default()
+                .await
+                .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_UNREACHABLE))?;
+            let devices = usbmuxd
+                .get_devices()
+                .await
+                .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_UNREACHABLE))?;
+            let device = devices
+                .into_iter()
+                .filter(|d| matches!(d.connection_type, Connection::Usb))
+                .find(|d| match &udid {
+                    Some(target) => d.udid == *target,
+                    None => true,
+                })
+                .ok_or_else(|| BridgeError::new(ac_status::AC_ERR_UNREACHABLE, "no matching USB iPhone found"))?;
+            Ok::<_, BridgeError>(device.to_provider(UsbmuxdAddr::default(), "a-console-cli"))
+        })
+        .await
+        .unwrap_or_else(|_| Err(BridgeError::new(ac_status::AC_ERR_TIMEOUT, "usbmuxd lookup timed out")))
+    })
 }
 
 fn copy_cstr(dst: &mut [c_char], src: &str) {
@@ -858,6 +861,15 @@ pub extern "C" fn ac_last_error() -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usb_lookup_without_ambient_runtime_returns_error_for_missing_device() {
+        let result = open_usb_provider(
+            Some("a-console-nonexistent-test-device".into()),
+            Duration::from_secs(1),
+        );
+        assert!(result.is_err());
+    }
 
     #[test]
     fn rejects_invalid_arguments_safely() {
