@@ -15,6 +15,7 @@ let package = Package(
                 .copy("Resources/remote_pairing.py"),
                 .copy("Resources/RemoteWeb"),
                 .copy("Resources/VERSION"),
+                .copy("Resources/Fonts"),
                 .copy("Resources/default-track.kmz"),
             ]
         ),

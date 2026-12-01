@@ -13,7 +13,7 @@ final class RemoteControlModel: ObservableObject {
     @Published private(set) var pairedBrowsers: [PairedBrowser] = []
     @Published private(set) var pairingQueue: [[String: Any]] = []
     private var pairingAlertID: String?
-    private var pairingAlert: NSAlert?
+    private var pairingAlert: ConsolePairingAlert?
 
     private var tunnel: Process?
     private var renewal: Task<Void, Never>?
@@ -288,10 +288,7 @@ final class RemoteControlModel: ObservableObject {
         while let sheet = parent.attachedSheet { parent = sheet }
         let request = pairingQueue[0], current = generation
         guard let id = request["id"] as? String, let name = request["name"] as? String, let code = request["code"] as? String else { return }
-        let alert = NSAlert()
-        alert.messageText = "允许此浏览器控制 iPhone？"
-        alert.informativeText = "浏览器名称：\(name)\n配对码：\(code)\n请与随身设备上的配对码核对。允许后记住此浏览器 30 天，可在配置面板随时撤销。名称由请求方填写，不代表身份认证。"
-        alert.addButton(withTitle: "允许此浏览器"); alert.addButton(withTitle: "拒绝")
+        let alert = ConsolePairingAlert(name: name, code: code)
         pairingAlert = alert; pairingAlertID = id
         NSApp.activate(ignoringOtherApps: true)
         alert.beginSheetModal(for: parent) { [weak self] result in
