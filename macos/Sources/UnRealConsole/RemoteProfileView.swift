@@ -55,7 +55,7 @@ struct RemoteProfileView: View {
                         Text(activation.publicAddress(for: profile.invitation)?.absoluteString ?? (control.link == nil ? "—" : control.displayLink)).lineLimit(1).textSelection(.enabled)
                         Spacer()
                         Button { control.copyLink() } label: { Image(systemName: "doc.on.doc") }
-                            .buttonStyle(.plain).disabled(control.link == nil || control.publicConnecting).help("复制控制链接")
+                            .buttonStyle(.plain).disabled((control.link == nil && activation.publicAddress(for: profile.invitation) == nil) || control.publicConnecting).help("复制控制链接")
                     }.padding(8).background(palette.field, in: RoundedRectangle(cornerRadius: 8))
                     HStack {
                         Button(activation.publicAddress(for: profile.invitation) != nil ? "公网地址已绑定" : (control.starting || control.publicConnecting ? "正在申请…" : "申请公网地址")) {
@@ -63,7 +63,7 @@ struct RemoteProfileView: View {
                         }
                         .disabled(profile.loading || control.starting || control.publicConnecting || activation.publicAddress(for: profile.invitation) != nil || profile.invitation.map { !activation.hasGrant($0) } != false)
                         .buttonStyle(ConsoleButtonStyle(primary: true))
-                        Button("打开控制网页") { control.openPage() }.disabled(control.link == nil || control.publicConnecting)
+                        Button("打开控制网页") { control.openPage() }.disabled((control.link == nil && activation.publicAddress(for: profile.invitation) == nil) || control.publicConnecting)
                     }
                     HStack {
                         Button("连接固定公网地址") { control.connectPublic() }

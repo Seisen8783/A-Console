@@ -161,7 +161,15 @@ export class FriendGrant {
         if (!record) await this.ctx.storage.put("device", { grantId: b.grantId });
         return response({ ok: true });
       }
-      if (op === "arm-expiry") { await this.arm(); return response({ ok: true }); }
+      if (op === "arm-expiry") {
+        await this.arm();
+        const g = await this.logic.execute("inspect", {});
+        const bound = g.state === "bound" ? await this.logic.execute("bound-key", {}) : {};
+        return response({ ok: true, key: bound.key });
+      }
+      if (op === "inspect") {
+        return response({ ...await this.logic.execute("inspect", {}), lifecycle: await this.ctx.storage.get("lifecycle") || null });
+      }
       if (op === "visit") {
         await this.arm();
         const resources = await this.ctx.storage.get("resources");
@@ -243,7 +251,12 @@ export default {
       const tunnels = await list(env, `accounts/${env.CF_ACCOUNT_ID}/cfd_tunnel?is_deleted=false`, fetch);
       for (const tunnel of tunnels) {
         const id = tunnel.name?.startsWith("ac-") ? tunnel.name.slice(3) : "";
-        if (validID(id)) await grant(env, id, "arm-expiry");
+        if (!validID(id)) continue;
+        const migrated = await grant(env, id, "arm-expiry");
+        if (migrated.key) {
+          try { await device(env, migrated.key, "device-register", { grantId: id }); }
+          catch { /* Keep the first binding when legacy versions created duplicate tunnels. */ }
+        }
       }
     })());
   },
@@ -262,6 +275,8 @@ export default {
           method: "POST", body: JSON.stringify({ host: u.hostname }),
         });
         if (!visited.ok) return response({ error: "Address unavailable or expired" }, visited.status);
+        if (path === "/api/public-visit" && (request.method === "POST" || request.method === "GET"))
+          return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
         // A zone Route's same-zone fetch bypasses this Worker and reaches the Tunnel origin.
         return fetch(request);
       }

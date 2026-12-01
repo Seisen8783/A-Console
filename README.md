@@ -8,6 +8,8 @@ macOS 2.0.69 已生成本地 DMG，包含最新客户端、网页远控重设计
 
 ## macOS 远控开发预览
 
+2.0.70 增加公网地址一次申请与本机硬件身份绑定：申请成功后按钮置灰，重启或重新导入配置仍复用固定地址。Worker 增加连续 30 天未访问后删除子域名和 Tunnel 的回收逻辑，后台续租不延长访问期限。当前为待合并预览源码；生产 Worker、访问统计路由和每日巡检已部署，已有地址访问上报实测返回 204。macOS 2.0.70 DMG 已生成并通过签名、镜像及个人配置排除检查，公开包不含个人配置、邀请或密钥。检测到正在运行的 iPhone 验证进程，尚未替换本机 App；连续 30 天回收使用推进时钟验证，未等待真实 30 天。部署步骤见[闲置回收说明](cloudflare/README.md#一次申请机器绑定与闲置回收)。
+
 2.0.61 在 macOS 26 及以上为顶部两个导航 Tab 使用系统 Liquid Glass 效果，其他界面维持原有样式。应用已安装并启动，DMG 已生成，GitHub 附件上传进行中。DMG 超过 Gitee 的 100 MB 单文件限制，无法同步二进制。
 
 2.0.60 重新设计 macOS 主窗口，加入浅色、深色与纯黑外观、阿里巴巴普惠体 3.0、进阶数据折叠区及原生配对小窗口；移除校园跑模式入口和液态玻璃效果。应用已在本机安装，DMG 校验通过。[GitHub 2.0.60 DMG 下载](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg) · [SHA-256](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg.sha256)。Gitee 二进制镜像受 100 MB 单文件限制未完成。

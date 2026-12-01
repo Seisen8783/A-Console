@@ -13,16 +13,24 @@ final class CloudflareSetupTests: XCTestCase {
         var requests: [URLRequest] = []
         let names: [String]
         let status: Int
-        init(names: [String], status: Int = 200) { self.names = names; self.status = status }
+        let routes: [[String: String]]
+        init(names: [String], status: Int = 200, routes: [[String: String]] = []) {
+            self.names = names; self.status = status; self.routes = routes
+        }
         func send(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
             requests.append(request)
-            let result: Any = request.httpMethod == "GET" ? names.map { ["name": $0, "type": "secret_text"] } : ["name": "saved"]
+            let result: Any
+            if request.url!.path.hasSuffix("/workers/routes") {
+                if request.httpMethod == "GET" { result = routes } else { result = ["id": "route"] }
+            } else if request.httpMethod == "GET" {
+                result = names.map { ["name": $0, "type": "secret_text"] }
+            } else { result = ["name": "saved"] }
             let data = try JSONSerialization.data(withJSONObject: ["success": status == 200, "result": result])
             return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                                          headerFields: ["Location": "https://untrusted.invalid/"])!)
         }
         func bodies() throws -> [[String: String]] {
-            try requests.compactMap { r in
+            try requests.filter { $0.url!.path.hasSuffix("/secrets") }.compactMap { r in
                 try r.httpBody.map { try JSONSerialization.jsonObject(with: $0) as! [String: String] }
             }
         }
@@ -44,8 +52,11 @@ final class CloudflareSetupTests: XCTestCase {
         let server = Server(names: ["CF_API_TOKEN", "INVITE_AES_KEY", "SIGNING_PRIVATE_JWK"])
         try await CloudflareSetupClient(transport: { try await server.send($0) }).save(input())
         let requests = await server.requests, bodies = try await server.bodies()
-        XCTAssertEqual(requests.count, 6)
+        XCTAssertEqual(requests.count, 9)
         XCTAssertTrue(requests.allSatisfy { $0.url?.host == "api.cloudflare.com" })
+        let route = try XCTUnwrap(requests.first { $0.httpMethod == "POST" })
+        let routeBody = try JSONSerialization.jsonObject(with: XCTUnwrap(route.httpBody)) as! [String: String]
+        XCTAssertEqual(routeBody, ["pattern": "https://*.example.com/", "script": "aconsole-friend-service"])
         let values = Dictionary(uniqueKeysWithValues: bodies.map { ($0["name"]!, $0["text"]!) })
         XCTAssertEqual(values["SERVICE_ORIGIN"], "https://service.example.com")
         XCTAssertEqual(values["ADMIN_EMAILS"], "admin@example.com")
@@ -53,6 +64,18 @@ final class CloudflareSetupTests: XCTestCase {
         XCTAssertNil(values["INVITE_AES_KEY"])
         XCTAssertNil(values["SIGNING_PRIVATE_JWK"])
         XCTAssertFalse(values.values.contains(input().deploymentToken))
+    }
+
+    func testDoesNotOverwriteConflictingRouteOrWriteSecrets() async throws {
+        let server = Server(names: ["CF_API_TOKEN"], routes: [
+            ["pattern": "https://*.example.com/", "script": "another-worker"]
+        ])
+        do {
+            try await CloudflareSetupClient(transport: { try await server.send($0) }).save(input())
+            XCTFail("Conflicting route accepted")
+        } catch {}
+        let requests = await server.requests
+        XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" })
     }
 
     func testFreshSetupNeedsRuntimeTokenAndGeneratesCompatibleKeys() async throws {

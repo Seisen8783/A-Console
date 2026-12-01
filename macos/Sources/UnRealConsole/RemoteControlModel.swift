@@ -482,12 +482,14 @@ final class RemoteControlModel: ObservableObject {
         }
     }
     func copyLink() {
-        guard let link else { return }
+        guard let address = FriendActivation.shared.publicAddress(for: RemoteProfileModel.shared.invitation) ?? link else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(link.absoluteString, forType: .string)
+        NSPasteboard.general.setString(address.absoluteString, forType: .string)
         message = publicRunning ? "已复制公网控制链接" : "已复制本机控制链接，仅可在这台 Mac 打开"
     }
-    func openPage() { if let link { NSWorkspace.shared.open(link) } }
+    func openPage() {
+        if let address = FriendActivation.shared.publicAddress(for: RemoteProfileModel.shared.invitation) ?? link { NSWorkspace.shared.open(address) }
+    }
     func stop() {
         generation = UUID()
         starting = false

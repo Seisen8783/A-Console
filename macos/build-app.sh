@@ -158,6 +158,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+"$python" "$repo_dir/tools/verify_public_bundle.py" "$app"
+
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 install -m 755 "$uv" "$build_dir/uv"

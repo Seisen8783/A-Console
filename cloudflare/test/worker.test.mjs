@@ -502,6 +502,7 @@ test("actual hostname visits extend idle deadline; refreshes and admin reads do 
     assert.equal((await storage.get("lifecycle")).lastVisitedAt, initial.lastVisitedAt);
     assert.equal((await f.visit()).status, 200);
     assert.equal(storage.alarm, Date.now() + IDLE_TIMEOUT);
+    assert.equal((await worker.fetch(new Request(`https://mac-${f.id}.${f.env.REMOTE_ZONE_DOMAIN}/api/public-visit`, { method: "POST" }), f.env)).status, 204);
     await f.object.alarm();
     assert.equal((await storage.get("lifecycle")).state, "active");
     assert.equal(f.calls.filter(([m,p]) => m === "DELETE" && !p.endsWith("connections")).length, 0);
