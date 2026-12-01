@@ -98,7 +98,7 @@ async function setup() {
     );
   }
   const previous = globalThis.fetch,
-    calls = [];
+    calls = [], forwardedRequests = [];
   let app = null,
     policies = [],
     tunnel = null,
@@ -107,7 +107,7 @@ async function setup() {
   globalThis.fetch = async (url, options = {}) => {
     if (url === "https://test.cloudflareaccess.com/cdn-cgi/access/certs")
       return Response.json({ keys: [jwk] });
-    if (url instanceof Request) return new Response("tunnel origin", { status: 200 });
+    if (url instanceof Request) { forwardedRequests.push(url); return new Response("tunnel origin", { status: 200 }); }
     const u = new URL(url),
       path = u.pathname,
       method = options.method || "GET",
@@ -166,6 +166,7 @@ async function setup() {
     call,
     calls,
     objects,
+    forwardedRequests,
     restore: () => {
       globalThis.fetch = previous;
     },
@@ -564,5 +565,25 @@ test("daily migration arms old grants once and never resets their clock", async 
     assert.deepEqual(await storage.get("lifecycle"), life);
     assert.equal((await worker.fetch(new Request(`https://mac-${crypto.randomUUID()}.${f.env.REMOTE_ZONE_DOMAIN}/`), f.env)).status, 403);
     assert.equal((await worker.fetch(new Request(`https://mac-${f.id}.attacker.invalid/`), f.env)).status, 403);
+  } finally { f.restore(); }
+});
+
+
+test("only top-level public page navigation is normalized for old Mac gateways", async () => {
+  const f = await fixture();
+  try {
+    const origin = `https://mac-${f.id}.${f.env.REMOTE_ZONE_DOMAIN}`;
+    const headers = { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
+    for (const site of ["cross-site", "same-site"]) {
+      assert.equal((await worker.fetch(new Request(origin + "/", { headers: { ...headers, "Sec-Fetch-Site": site } }), f.env)).status, 200);
+      assert.equal(f.forwardedRequests.at(-1).headers.get("Sec-Fetch-Site"), "none");
+    }
+    for (const [path, extra] of [
+      ["/api/state", {}], ["/", { "Sec-Fetch-Dest": "iframe" }],
+      ["/", { "Sec-Fetch-Mode": "cors" }], ["/", { Origin: "https://attacker.invalid" }],
+    ]) {
+      await worker.fetch(new Request(origin + path, { headers: { ...headers, ...extra } }), f.env);
+      assert.equal(f.forwardedRequests.at(-1).headers.get("Sec-Fetch-Site"), "cross-site");
+    }
   } finally { f.restore(); }
 });

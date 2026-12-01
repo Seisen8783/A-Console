@@ -277,6 +277,17 @@ export default {
         if (!visited.ok) return response({ error: "Address unavailable or expired" }, visited.status);
         if (path === "/api/public-visit" && (request.method === "POST" || request.method === "GET"))
           return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+        // Opening the public pairing page from another site is a safe document navigation.
+        // Normalize only that request for older Mac gateways; API calls, frames and foreign Origins retain their metadata.
+        if (request.method === "GET" && path === "/" &&
+            request.headers.get("Sec-Fetch-Mode") === "navigate" &&
+            request.headers.get("Sec-Fetch-Dest") === "document" &&
+            ["cross-site", "same-site"].includes(request.headers.get("Sec-Fetch-Site")) &&
+            (!request.headers.has("Origin") || request.headers.get("Origin") === u.origin)) {
+          const headers = new Headers(request.headers);
+          headers.set("Sec-Fetch-Site", "none");
+          request = new Request(request, { headers });
+        }
         // A zone Route's same-zone fetch bypasses this Worker and reaches the Tunnel origin.
         return fetch(request);
       }
