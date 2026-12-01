@@ -227,11 +227,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try: self.reply(200, self.server.pairing.challenge(self.expected_origin))
                 except ValueError: self.reply(429, {'error': '配对请求过多，请稍后重试'})
                 return
-        if self.path in ('/', '/app.js', '/app.css'):
+        if self.path in ('/', '/app.js', '/display.js', '/app.css', '/AlibabaPuHuiTi3.woff2'):
             if self.path == '/': self.reply(200, self.server.page, 'text/html; charset=utf-8')
             else:
                 p = Path(self.server.args.page).with_name(self.path[1:])
-                self.reply(200, p.read_bytes(), 'text/javascript' if self.path.endswith('.js') else 'text/css')
+                self.reply(200, p.read_bytes(), 'font/woff2' if self.path.endswith('.woff2') else 'text/javascript' if self.path.endswith('.js') else 'text/css')
             return
         if not self.authorized(): return
         try:

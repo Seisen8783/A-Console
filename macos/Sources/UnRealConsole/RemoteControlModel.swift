@@ -28,6 +28,20 @@ final class RemoteControlModel: ObservableObject {
     private var activity: NSObjectProtocol?
     private var selectedDevice = ""
     private var generation = UUID()
+    private var autoConnectPublic = false
+
+    private var hasActiveGrant: Bool {
+        guard let invitation = RemoteProfileModel.shared.invitation else { return false }
+        return FriendActivation.shared.hasGrant(invitation)
+    }
+
+    var statusLabel: String {
+        if starting { return "正在启动" }
+        if publicConnecting { return "正在连接公网" }
+        if publicRunning { return "公网已开启" }
+        if running { return "仅本机已开启" }
+        return "已停止"
+    }
 
     func start() {
         guard !running, !starting else { return }
@@ -174,7 +188,16 @@ final class RemoteControlModel: ObservableObject {
             pairedBrowsers = devices
         } else if event["kind"] as? String == "ready", let address = event["url"] as? String,
            let url = URL(string: address), url.host == "127.0.0.1", url.scheme == "http" {
-            link = url; localLink = url; message = "本机网页已就绪；公网连接尚未启用"
+            localLink = url
+            if autoConnectPublic, hasActiveGrant {
+                autoConnectPublic = false
+                link = nil
+                startPublic()
+            } else {
+                autoConnectPublic = false
+                link = url
+                message = hasActiveGrant ? "本机网页已就绪；可点击“启用公网远控”生成公网地址" : "本机网页已就绪；请先在左侧导入并激活好友配置以启用公网远控"
+            }
         } else if event["kind"] as? String == "host-request", let id = event["id"] as? String,
                   let action = event["action"] as? String {
             let deadline = event["expiresAt"] as? Double ?? 0
@@ -336,7 +359,7 @@ final class RemoteControlModel: ObservableObject {
                 configurePublic(config)
                 let process = Process()
                 process.executableURL = executable
-                process.arguments = ["tunnel", "--no-autoupdate", "run", "--token-file", tokenFile.path]
+                process.arguments = ["tunnel", "--no-autoupdate", "--protocol", "http2", "run", "--token-file", tokenFile.path]
                 process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
                 try process.run(); tunnel = process; publicRunning = true; presentPairing()
                 process.terminationHandler = { [weak self] _ in
@@ -424,9 +447,11 @@ final class RemoteControlModel: ObservableObject {
         }
     }
     var displayLink: String {
+        if publicConnecting && !publicRunning { return "正在连接公网隧道…" }
         guard let link, var url = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return "" }
         url.fragment = nil
-        return url.string ?? ""
+        let raw = url.string ?? ""
+        return publicRunning ? raw : "仅本机：\(raw)"
     }
     var qrImage: NSImage? {
         guard publicRunning, let link else { return nil }
@@ -438,8 +463,19 @@ final class RemoteControlModel: ObservableObject {
     }
     func generateLink() {
         if running {
-            message = link == nil ? "控制链接正在生成" : (publicRunning ? "公网控制链接已生成" : "本机控制链接已生成；其他设备需启用公网远控")
-        } else { start() }
+            if publicRunning {
+                message = "公网控制链接已生成"
+            } else if publicConnecting {
+                message = "公网隧道正在连接，请稍候"
+            } else if hasActiveGrant {
+                startPublic()
+            } else {
+                message = "本机控制链接已生成；请先在左侧导入并激活好友配置以启用公网远控"
+            }
+        } else {
+            autoConnectPublic = true
+            start()
+        }
     }
     func copyLink() {
         guard let link else { return }
@@ -451,6 +487,7 @@ final class RemoteControlModel: ObservableObject {
     func stop() {
         generation = UUID()
         starting = false
+        autoConnectPublic = false
         stopPublic()
         localLink = nil
         try? gatewayInput?.close(); gatewayInput = nil

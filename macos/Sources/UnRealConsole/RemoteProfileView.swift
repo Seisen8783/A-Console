@@ -47,21 +47,21 @@ struct RemoteProfileView: View {
                     HStack {
                         Text("控制链接").font(ConsoleFonts.medium(13))
                         Spacer()
-                        Text(control.starting ? "正在连接" : (control.running ? "已开启" : "已停止")).foregroundStyle(.secondary)
+                        Text(control.statusLabel).foregroundStyle(.secondary)
                     }
                     HStack {
-                        Text(control.link == nil ? "—" : control.displayLink).lineLimit(1).textSelection(.enabled)
+                        Text(control.displayLink.isEmpty ? "—" : control.displayLink).lineLimit(1).textSelection(.enabled)
                         Spacer()
                         Button { control.copyLink() } label: { Image(systemName: "doc.on.doc") }
-                            .buttonStyle(.plain).disabled(control.link == nil).help("复制控制链接")
+                            .buttonStyle(.plain).disabled(control.link == nil || control.publicConnecting).help("复制控制链接")
                     }.padding(8).background(palette.field, in: RoundedRectangle(cornerRadius: 8))
                     HStack {
-                        Button(control.starting || (control.running && control.link == nil) ? "正在生成…" : "生成控制链接") {
+                        Button(control.starting || control.publicConnecting || (control.running && control.link == nil) ? "正在生成…" : "生成控制链接") {
                             control.generateLink()
                         }
-                        .disabled(profile.loading || control.starting || (control.running && control.link == nil))
+                        .disabled(profile.loading || control.starting || control.publicConnecting || (control.running && control.link == nil))
                         .buttonStyle(ConsoleButtonStyle(primary: true))
-                        Button("打开控制网页") { control.openPage() }.disabled(control.link == nil)
+                        Button("打开控制网页") { control.openPage() }.disabled(control.link == nil || control.publicConnecting)
                     }
                     HStack {
                         Button("启用公网远控") { control.startPublic() }
