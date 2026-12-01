@@ -6,6 +6,8 @@
 
 ## macOS 远控开发预览
 
+2.0.61 在 macOS 26 及以上为顶部两个导航 Tab 使用系统 Liquid Glass 效果，其他界面维持原有样式。应用已安装并启动。DMG 正在打包，GitHub 和 Gitee 发布状态稍后更新。
+
 2.0.60 重新设计 macOS 主窗口，加入浅色、深色与纯黑外观、阿里巴巴普惠体 3.0、进阶数据折叠区及原生配对小窗口；移除校园跑模式入口和液态玻璃效果。应用已在本机安装，DMG 校验通过。[GitHub 2.0.60 DMG 下载](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg) · [SHA-256](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg.sha256)。Gitee 二进制镜像受 100 MB 单文件限制未完成。
 
 macOS 新增管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置导入/备份、生成与复制控制链接、本机手机画面和回放控制。2.0.59 使用 Mac 确认浏览器配对和无邮件邀请激活，修复配对弹窗遮挡，改用本机私有硬件密钥记录避免登录钥匙串弹窗，并接入原生 HEVC 连续视频。iPhone 12 / iOS 27.2 浏览器实测约 20–30fps，稳定 60fps、iOS 26 和长时间验收尚未完成。旧 Access 邮件策略已切换为应用认证，本机代理导致的 1033 已通过限定隧道与服务域名直连恢复。详见[实施状态](docs/macOS-远控实施进度.md)和[自部署说明](cloudflare/README.md)。

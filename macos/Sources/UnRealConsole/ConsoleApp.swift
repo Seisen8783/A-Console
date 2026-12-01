@@ -81,14 +81,7 @@ struct ConsoleView: View {
         HStack(spacing: 12) {
             Text(AppInfo.name).font(ConsoleFonts.semibold(15)).foregroundStyle(palette.text)
             Spacer()
-            HStack(spacing: 4) {
-                Button("轨迹回放") { showingRemote = false }
-                    .foregroundStyle(showingRemote ? palette.secondary : palette.text)
-                    .padding(6).background(showingRemote ? Color.clear : palette.surface, in: RoundedRectangle(cornerRadius: 12))
-                Button("远程连接配置") { showingRemote = true }
-                    .foregroundStyle(showingRemote ? palette.text : palette.secondary)
-                    .padding(6).background(showingRemote ? palette.surface : Color.clear, in: RoundedRectangle(cornerRadius: 12))
-            }.buttonStyle(.plain).padding(4).background(palette.sidebar, in: RoundedRectangle(cornerRadius: 15))
+            navigationTabs
             Spacer()
             Button { showingGuide = true } label: { Image(systemName: "questionmark.circle").font(.system(size: 16)) }
                 .buttonStyle(.plain).help("使用引导")
@@ -97,6 +90,52 @@ struct ConsoleView: View {
         .foregroundStyle(palette.secondary)
         .padding(.leading, 84).padding(.trailing, 22)
         .frame(height: 52)
+    }
+
+    @ViewBuilder
+    private var navigationTabs: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 4) {
+                    tab("轨迹回放", selected: !showingRemote) { showingRemote = false }
+                    tab("远程连接配置", selected: showingRemote) { showingRemote = true }
+                }
+                .padding(4)
+                .background {
+                    Capsule().fill(palette.sidebar.opacity(0.28))
+                        .glassEffect(.regular, in: Capsule())
+                }
+            }
+        } else {
+            HStack(spacing: 4) {
+                tab("轨迹回放", selected: !showingRemote) { showingRemote = false }
+                tab("远程连接配置", selected: showingRemote) { showingRemote = true }
+            }
+            .padding(4)
+            .background(palette.sidebar, in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private func tab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(ConsoleFonts.medium(12))
+                .foregroundStyle(selected ? palette.text : palette.secondary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .background {
+            if selected {
+                if #available(macOS 26.0, *) {
+                    Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
+                } else {
+                    Capsule().fill(palette.surface)
+                }
+            }
+        }
     }
 
     private var sidebar: some View {
