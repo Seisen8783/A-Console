@@ -32,7 +32,9 @@ struct RemoteProfileView: View {
                         .font(ConsoleFonts.regular(11)).foregroundStyle(.secondary)
                     Divider()
                     HStack {
-                        Button("导出加密备份") { profile.exportBackup() }.disabled(profile.name == nil)
+                        Button("导出加密备份") { profile.exportBackup() }
+                            .disabled(profile.name == nil || !profile.canExportBackup || profile.loading)
+                            .help(profile.name != nil && !profile.canExportBackup ? "导入的备份不可再次导出" : "导出仅限本机恢复的加密备份")
                         Button("删除本机配置", role: .destructive) { profile.remove() }.disabled(profile.name == nil || control.running)
                     }
                     HStack {
@@ -42,7 +44,11 @@ struct RemoteProfileView: View {
                     }
                 }
                 card {
-                    HStack { Text("控制链接").font(ConsoleFonts.medium(13)); Spacer(); Text(control.running ? "已开启" : "已停止").foregroundStyle(.secondary) }
+                    HStack {
+                        Text("控制链接").font(ConsoleFonts.medium(13))
+                        Spacer()
+                        Text(control.starting ? "正在连接" : (control.running ? "已开启" : "已停止")).foregroundStyle(.secondary)
+                    }
                     HStack {
                         Text(control.link == nil ? "—" : control.displayLink).lineLimit(1).textSelection(.enabled)
                         Spacer()
@@ -50,14 +56,17 @@ struct RemoteProfileView: View {
                             .buttonStyle(.plain).disabled(control.link == nil).help("复制控制链接")
                     }.padding(8).background(palette.field, in: RoundedRectangle(cornerRadius: 8))
                     HStack {
-                        Button("生成控制链接") { control.generateLink() }.disabled(profile.loading)
-                            .buttonStyle(ConsoleButtonStyle(primary: true))
+                        Button(control.starting || (control.running && control.link == nil) ? "正在生成…" : "生成控制链接") {
+                            control.generateLink()
+                        }
+                        .disabled(profile.loading || control.starting || (control.running && control.link == nil))
+                        .buttonStyle(ConsoleButtonStyle(primary: true))
                         Button("打开控制网页") { control.openPage() }.disabled(control.link == nil)
                     }
                     HStack {
                         Button("启用公网远控") { control.startPublic() }
                             .disabled(!control.running || control.publicRunning || control.publicConnecting || profile.invitation.map { !activation.hasGrant($0) } != false)
-                        Button("停止远控") { control.stop() }.disabled(!control.running)
+                        Button("停止远控") { control.stop() }.disabled(!control.running && !control.starting)
                     }
                 }
             }
@@ -78,6 +87,9 @@ struct RemoteProfileView: View {
                     }
                 }.frame(minHeight: 32, maxHeight: 76)
             }.padding(16).background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+            if control.message != "本机远控未启动" {
+                Text(control.message).font(ConsoleFonts.regular(11)).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             if let message = profile.message { Text(message).font(ConsoleFonts.regular(11)).foregroundStyle(.secondary).textSelection(.enabled) }
             if !administration.status.isEmpty { Text(administration.status).font(ConsoleFonts.regular(11)).foregroundStyle(.secondary) }
             if activation.activating { Text(activation.status).font(ConsoleFonts.regular(11)).foregroundStyle(.secondary) }

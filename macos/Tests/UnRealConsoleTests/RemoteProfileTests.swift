@@ -49,6 +49,81 @@ final class RemoteProfileTests: XCTestCase {
     }
     func testOpaqueInvitationImportsWithoutClaimingActivation() throws {
         let codec = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
-        XCTAssertEqual(try codec.decode(JSONEncoder().encode(invitation())), invitation())
+        let imported = try codec.decodeImport(JSONEncoder().encode(invitation()))
+        XCTAssertEqual(imported, StoredRemoteProfile(invitation: invitation(), canExportBackup: true))
+    }
+    func testImportedBackupCannotBeExportedAgain() throws {
+        let codec = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
+        let backup = try codec.encodeBackup(StoredRemoteProfile(invitation: invitation(), canExportBackup: true))
+        let restored = try codec.decodeImport(backup)
+        XCTAssertEqual(restored.invitation, invitation())
+        XCTAssertFalse(restored.canExportBackup)
+        XCTAssertThrowsError(try codec.encodeBackup(restored)) { error in
+            guard case ProfileError.exportDisallowed = error else {
+                return XCTFail("Expected exportDisallowed, got \(error)")
+            }
+        }
+    }
+    func testStoredProfilePreservesExportFlagAndLegacyCompatibility() throws {
+        let codec = ProfileCodec(keys: Keys(value: SymmetricKey(size: .bits256)))
+        let fromInvitation = StoredRemoteProfile(invitation: invitation(), canExportBackup: true)
+        let fromBackup = StoredRemoteProfile(invitation: invitation(), canExportBackup: false)
+
+        let storedInvitation = try codec.encodeStored(fromInvitation)
+        let storedBackup = try codec.encodeStored(fromBackup)
+        XCTAssertEqual(try codec.decodeStored(storedInvitation), fromInvitation)
+        XCTAssertEqual(try codec.decodeStored(storedBackup), fromBackup)
+
+        // Importing a copied local storage file externally must still disallow re-export.
+        XCTAssertFalse(try codec.decodeImport(storedInvitation).canExportBackup)
+
+        // Legacy <= 2.0.59 local files used machine-backup format directly.
+        let legacy = try codec.encodeBackup(invitation())
+        XCTAssertEqual(try codec.decodeStored(legacy), fromInvitation)
+    }
+    @MainActor
+    func testModelBlocksReExportAfterBackupImportAndReload() async throws {
+        let suiteName = "aconsole.profile-test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+
+        let key = Keys(value: SymmetricKey(size: .bits256))
+        let storeDir = temp.appendingPathComponent("profiles", isDirectory: true)
+        let invitationURL = temp.appendingPathComponent("friend.acfriend")
+        let backupURL = temp.appendingPathComponent("backup.acfriend")
+        let secondBackupURL = temp.appendingPathComponent("backup-again.acfriend")
+        try JSONEncoder().encode(invitation()).write(to: invitationURL)
+
+        let model = RemoteProfileModel(directory: storeDir, keys: key, defaults: defaults, autoReload: false)
+        await model.importFileNow(invitationURL)
+        XCTAssertTrue(model.canExportBackup)
+        XCTAssertTrue(model.writeBackup(to: backupURL))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+
+        // Re-importing backup over existing profile disables re-export and persists across reload.
+        await model.importFileNow(backupURL)
+        XCTAssertFalse(model.canExportBackup)
+        XCTAssertFalse(model.writeBackup(to: secondBackupURL))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondBackupURL.path))
+
+        let reloaded = RemoteProfileModel(directory: storeDir, keys: key, defaults: defaults, autoReload: false)
+        await reloaded.reloadNow()
+        XCTAssertEqual(reloaded.name, "Test profile")
+        XCTAssertFalse(reloaded.canExportBackup)
+        XCTAssertFalse(reloaded.writeBackup(to: secondBackupURL))
+
+        // Deleting and restoring from backup into empty store also keeps export disabled.
+        reloaded.remove()
+        XCTAssertNil(reloaded.name)
+        XCTAssertFalse(reloaded.canExportBackup)
+        await reloaded.importFileNow(backupURL)
+        XCTAssertFalse(reloaded.canExportBackup)
+
+        // Re-importing the original friend invitation restores export capability.
+        await reloaded.importFileNow(invitationURL)
+        XCTAssertTrue(reloaded.canExportBackup)
     }
 }

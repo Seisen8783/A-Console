@@ -81,12 +81,11 @@ struct ConsoleView: View {
         HStack(spacing: 12) {
             Text(AppInfo.name).font(ConsoleFonts.semibold(15)).foregroundStyle(palette.text)
             Spacer()
-            navigationTabs
-            Spacer()
             Button { showingGuide = true } label: { Image(systemName: "questionmark.circle").font(.system(size: 16)) }
                 .buttonStyle(.plain).help("使用引导")
             Link(destination: AppInfo.repositoryURL) { GitHubMark().frame(width: 16, height: 16) }.buttonStyle(.plain).help("GitHub")
         }
+        .overlay { navigationTabs }
         .foregroundStyle(palette.secondary)
         .padding(.leading, 84).padding(.trailing, 22)
         .frame(height: 52)
@@ -94,48 +93,38 @@ struct ConsoleView: View {
 
     @ViewBuilder
     private var navigationTabs: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 4) {
-                    tab("轨迹回放", selected: !showingRemote) { showingRemote = false }
-                    tab("远程连接配置", selected: showingRemote) { showingRemote = true }
-                }
-                .padding(4)
-                .background {
-                    Capsule().fill(palette.sidebar.opacity(0.28))
-                        .glassEffect(.regular, in: Capsule())
-                }
+        HStack(spacing: 4) {
+            navigationTab("轨迹回放", selected: !showingRemote) { showingRemote = false }
+            navigationTab("远程连接配置", selected: showingRemote) { showingRemote = true }
+        }
+        .padding(4)
+        .background {
+            if #available(macOS 26.0, *) {
+                Capsule().fill(palette.sidebar.opacity(0.28))
+                    .glassEffect(.regular, in: Capsule())
+            } else {
+                Capsule().fill(palette.sidebar)
             }
-        } else {
-            HStack(spacing: 4) {
-                tab("轨迹回放", selected: !showingRemote) { showingRemote = false }
-                tab("远程连接配置", selected: showingRemote) { showingRemote = true }
-            }
-            .padding(4)
-            .background(palette.sidebar, in: Capsule())
         }
     }
 
-    @ViewBuilder
-    private func tab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func navigationTab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(ConsoleFonts.medium(12))
-                .foregroundStyle(selected ? palette.text : palette.secondary)
+                .foregroundStyle(palette.dark ? Color.white : Color.black)
                 .padding(.horizontal, 12)
                 .frame(height: 32)
+                .background(
+                    selected
+                        ? (palette.dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08))
+                        : Color.clear,
+                    in: Capsule()
+                )
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .background {
-            if selected {
-                if #available(macOS 26.0, *) {
-                    Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
-                } else {
-                    Capsule().fill(palette.surface)
-                }
-            }
-        }
+        .accessibilityLabel(title)
     }
 
     private var sidebar: some View {
@@ -192,7 +181,25 @@ struct ConsoleView: View {
                     }
                 }
                 lengthModeFields
-                DisclosureGroup("进阶数据设定", isExpanded: $advancedExpanded) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        advancedExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: advancedExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("进阶数据设定").font(ConsoleFonts.medium(13))
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(palette.text)
+                .accessibilityLabel("进阶数据设定")
+
+                if advancedExpanded {
                     VStack(alignment: .leading, spacing: 8) {
                 Picker("轨迹来源", selection: trackSourceBinding) {
                     ForEach(TrackSource.allCases) { source in
@@ -229,7 +236,8 @@ struct ConsoleView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                    }.padding(.top, 8)
+                    }
+                    .padding(.top, 8)
                 }
                 if model.paused && model.settingsChanged && !model.invalidPace &&
                     model.lapCount != nil && !model.lapBelowCurrent && !model.lapLimitExceeded {

@@ -4,22 +4,67 @@ const fragment=location.hash.slice(1);if(fragment)sessionStorage.setItem('ac-tok
 const token=sessionStorage.getItem('ac-token')||'',clientId=sessionStorage.getItem('ac-client')||crypto.randomUUID();
 sessionStorage.setItem('ac-client',clientId);
 let authenticated=false;
-let geometry=null,frame=false,acting=false,pointer=null,online=false,lastError='';
+let geometry=null,frame=false,acting=false,pointer=null,online=false,lastError='',latest=null,scrubbing=false,stateSequence=0;
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});const d=await r.json();if(!r.ok){if(r.status===401&&!path.startsWith('/api/pair/'))showPairing();throw Error(d.error||'操作未执行，请刷新状态');}return d;}
-async function action(path,body){if(acting)return;acting=true;try{await api(path,{...body,clientId,requestId:crypto.randomUUID()});lastError='';$('notice').textContent='指令已提交';}catch(e){lastError=e.message;$('notice').textContent=lastError;}finally{acting=false;await state();}}
-async function state(){if(!authenticated)return;try{const s=await api('/api/state');online=true;$('route').textContent=s.route||'未选择轨迹';$('status').textContent=s.status||'—';$('distance').textContent=`${Math.round(s.meters||0)} / ${Math.round(s.totalMeters||0)} 米`;$('progress').value=s.duration>0?s.elapsed/s.duration:0;for(const b of document.querySelectorAll('[data-action]'))b.disabled=!s.allowed?.includes(b.dataset.action);if(!acting)$('notice').textContent=lastError||'Mac 已连接';}catch(e){online=false;$('notice').textContent=e.message;document.querySelectorAll('[data-action]').forEach(b=>b.disabled=true);}}
+async function action(path,body){
+ if(acting){$('notice').textContent='上一条指令正在处理，请稍后再试';return false;}
+ acting=true;updateAvailability();
+ try{await api(path,{...body,clientId,requestId:crypto.randomUUID()});lastError='';$('notice').textContent='指令已提交';return true;}
+ catch(e){lastError=e.message;$('notice').textContent=lastError;return false;}
+ finally{acting=false;await state();updateAvailability();}
+}
+const clock=seconds=>{const n=Math.max(0,Math.floor(seconds||0));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');};
+function updateAvailability(){
+ const s=latest||{},allowed=online&&!acting?s.allowed||[]:[];
+ for(const b of document.querySelectorAll('[data-action]')){b.disabled=!allowed.includes(b.dataset.action);if(['start','pause','resume'].includes(b.dataset.action))b.hidden=!s.playing?b.dataset.action!=='start':b.dataset.action!==(s.paused?'resume':'pause');}
+ $('progress').disabled=!allowed.includes('seek');
+ for(const el of document.querySelectorAll('[data-setting]')){
+  const editable=el.id==='pace'||(el.id==='length'&&s.settings?.lengthMode==='laps');
+  el.disabled=!allowed.includes('setting')||(!editable&&s.busy)||(el.id==='coordinateSystem'&&s.settings?.trackSource==='bundled');
+ }
+ $('track-source').disabled=!allowed.includes('bundled');$('track-file').disabled=!allowed.includes('import');
+ const phone=online&&s.bound!==false&&!acting;
+ for(const id of ['home','send-text'])$(id).disabled=!phone;
+ for(const id of ['swipe-left','swipe-right'])$(id).disabled=!phone||!geometry;
+}
+function renderPreview(s){
+ const raw=s.preview||[];$('empty-route').hidden=raw.length>0;
+ if(!raw.length){$('route-path').setAttribute('d','');$('route-dot').setAttribute('visibility','hidden');return;}
+ const cosine=Math.cos(raw[0][1]*Math.PI/180),xs=raw.map(p=>p[0]*cosine),ys=raw.map(p=>-p[1]);
+ const xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys),scale=Math.min(880/Math.max(xmax-xmin,1e-9),530/Math.max(ymax-ymin,1e-9));
+ const points=raw.map((p,i)=>[500+(xs[i]-(xmin+xmax)/2)*scale,325+(ys[i]-(ymin+ymax)/2)*scale]);
+ $('route-path').setAttribute('d',points.map((p,i)=>(!i||raw[i][3]?'M':'L')+p[0].toFixed(2)+','+p[1].toFixed(2)).join(' '));
+ let nearest=0;for(let i=1;i<raw.length;i++)if(Math.abs(raw[i][2]-s.previewIndex)<Math.abs(raw[nearest][2]-s.previewIndex))nearest=i;
+ $('route-dot').setAttribute('cx',points[nearest][0]);$('route-dot').setAttribute('cy',points[nearest][1]);$('route-dot').setAttribute('visibility','visible');
+}
+function renderState(s){
+ latest=s;$('route').textContent=s.route||'未选择轨迹';$('status').textContent=s.status||'—';
+ $('device').textContent=s.device||'iPhone';$('phone-title').textContent=s.device||'iPhone';$('device-detail').textContent=s.deviceDetail?'iOS '+s.deviceDetail+' · USB 连接':'';
+ $('distance').textContent=`${(s.meters||0).toFixed(1)} / ${(s.totalMeters||0).toFixed(1)} 米`;
+ if(!scrubbing){$('progress').max=Math.max(s.duration||0,.1);$('progress').value=s.elapsed||0;$('time').textContent=clock(s.elapsed)+' / '+clock(s.duration);}
+ $('summary').textContent=(s.showsLap?`第 ${s.currentLap} / ${s.totalLaps} 圈 · `:'')+`${s.pointIndex||0} / ${s.pointCount||0} 点`;
+ const t=s.settings||{};
+ for(const key of ['coordinateSystem','reportAlignment','east','north','pace','lengthMode'])if(document.activeElement!==$(key))$(key).value=t[key]??'';
+ if(document.activeElement!==$('track-source'))$('track-source').value=t.trackSource||'bundled';
+ $('centerline').checked=!!t.centerline;$('centerline-row').hidden=!t.hasLoop;$('loop-detail').textContent=t.centerline?t.loopDetail||'':'';$('pace-row').hidden=!t.hasPace;
+ const km=t.lengthMode==='kilometers',length=$('length');length.min=km?.001:1;length.max=km?1000:99;length.step=km?.01:1;
+ if(document.activeElement!==length)length.value=km?t.kilometers||'':t.laps||'1';$('length-unit').textContent=km?'公里':'圈';
+ $('setting-error').textContent=s.error||'';$('pending').textContent=s.pending?'⚠ 设备 …'+s.pending+' 待重置':'';$('dismiss-pending').hidden=!s.pending;
+ renderPreview(s);updateAvailability();
+}
+async function state(){if(!authenticated)return;const sequence=++stateSequence;try{const s=await api('/api/state');if(sequence!==stateSequence||!authenticated)return;online=true;renderState(s);if(!acting)$('notice').textContent=lastError||'Mac 已连接';}catch(e){if(sequence!==stateSequence)return;online=false;$('notice').textContent=e.message;updateAvailability();}}
 let videoCtrl=null,videoDecoder=null,videoStream='',videoBytes=0,videoAcked=0,videoRetry=0,videoDrawn=0,videoLast=performance.now(),videoRotation=0,videoNeedsKey=false;
 function stopVideo(){const old=videoCtrl;videoCtrl=null;if(old)old.abort();if(videoDecoder&&videoDecoder.state!=='closed')videoDecoder.close();videoDecoder=null;videoStream='';videoBytes=0;videoAcked=0;videoNeedsKey=false;$('video').hidden=true;$('screen').hidden=false;}
-async function snapshot(){const d=await api('/api/screen');if(d.jpeg&&d.geometry){geometry=d.geometry;$('screen').src='data:image/jpeg;base64,'+d.jpeg;}}
+async function snapshot(){const d=await api('/api/screen');if(d.jpeg&&d.geometry){geometry=d.geometry;updateAvailability();$('screen').src='data:image/jpeg;base64,'+d.jpeg;}}
 async function screen(){
  try{
   if(!authenticated||!$('watch').checked||document.visibilityState!=='visible'){stopVideo();return;}
   if(videoCtrl)return;
   if(frame)return;frame=true;
-  try{await snapshot();}catch(e){geometry=null;$('video-stats').textContent=e.message;}finally{frame=false;}
+  try{await snapshot();}catch(e){geometry=null;updateAvailability();$('video-stats').textContent=e.message;}finally{frame=false;}
   if('VideoDecoder' in window&&Date.now()>=videoRetry){videoRetry=Date.now()+30000;startVideo();}
   else $('video-stats').textContent='截图预览 · 此设备或浏览器暂不支持原生视频';
- }catch(e){geometry=null;$('video-stats').textContent=e.message;}
+ }catch(e){geometry=null;updateAvailability();$('video-stats').textContent=e.message;}
  finally{setTimeout(screen,1000);}
 }
 async function startVideo(){
@@ -75,12 +120,41 @@ setInterval(async()=>{if(!videoCtrl||!videoStream||ackPending||(videoBytes===vid
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')stopVideo();});
 $('watch').onchange=()=>{if(!$('watch').checked)stopVideo();};
 function point(e){if(!geometry||!online)return null;const r=($('video').hidden?$('screen'):$('video')).getBoundingClientRect(),scale=Math.min(r.width/geometry.width,r.height/geometry.height),w=geometry.width*scale,h=geometry.height*scale;const x=e.clientX-r.left-(r.width-w)/2,y=e.clientY-r.top-(r.height-h)/2;if(x<0||y<0||x>w||y>h)return null;return [geometry.region.x+x/scale/geometry.coordinate_scale,geometry.region.y+y/scale/geometry.coordinate_scale];}
-for(const surface of [$('screen'),$('video')]){surface.onpointerdown=e=>{const p=point(e);if(p){pointer=p;surface.setPointerCapture(e.pointerId);}};
-surface.onpointerup=e=>{const end=point(e),start=pointer;pointer=null;if(!start||!end)return;const distance=Math.hypot(end[0]-start[0],end[1]-start[1]);action('/api/phone',distance<8?{action:'tap',point:end}:{action:'swipe',from:start,to:end});};
-surface.onpointercancel=()=>{pointer=null;};}$('home').onclick=()=>action('/api/phone',{action:'home'});
-$('typing').onsubmit=e=>{e.preventDefault();const text=$('text').value;if(text){$('text').value='';action('/api/phone',{action:'type',text});}};
+for(const surface of [$('screen'),$('video')]){
+ surface.oncontextmenu=e=>e.preventDefault();
+ surface.onpointerdown=e=>{if(!e.isPrimary||e.button!==0||acting||latest?.bound===false)return;const p=point(e);if(p){e.preventDefault();pointer={point:p,id:e.pointerId,time:performance.now()};surface.setPointerCapture(e.pointerId);}};
+ surface.onpointerup=e=>{if(pointer?.id!==e.pointerId)return;const end=point(e),start=pointer;pointer=null;if(!start||!end)return;e.preventDefault();const distance=Math.hypot(end[0]-start.point[0],end[1]-start.point[1]);action('/api/phone',distance<8?{action:performance.now()-start.time>=550?'longPress':'tap',point:end}:{action:'swipe',from:start.point,to:end});};
+ surface.onpointercancel=surface.onlostpointercapture=()=>{pointer=null;};
+}
+function swipe(direction){
+ if(!geometry||!online||latest?.bound===false)return;
+ const r=geometry.region,y=r.y+r.height*.5;
+ const left=[r.x+r.width*.2,y],right=[r.x+r.width*.8,y];
+ action('/api/phone',{action:'swipe',from:direction==='left'?right:left,to:direction==='left'?left:right});
+}
+$('swipe-left').onclick=()=>swipe('left');$('swipe-right').onclick=()=>swipe('right');
+$('home').onclick=()=>action('/api/phone',{action:'home'});
+$('typing').onsubmit=async e=>{e.preventDefault();const text=$('text').value;if(text&&await action('/api/phone',{action:'type',text})&&$('text').value===text)$('text').value='';};
+$('progress').oninput=()=>{scrubbing=true;$('time').textContent=clock(Number($('progress').value))+' / '+clock(latest?.duration);};
+$('progress').onchange=async()=>{const seconds=Number($('progress').value);try{await action('/api/replay',{action:'seek',seconds});}finally{scrubbing=false;if(latest)renderState(latest);}};
+$('progress').onpointercancel=()=>{scrubbing=false;if(latest)renderState(latest);};
+for(const el of document.querySelectorAll('[data-setting]'))el.onchange=async()=>{
+ let key=el.id,value=el.type==='checkbox'?el.checked:el.value;
+ if(key==='length'){key=latest?.settings?.lengthMode==='kilometers'?'kilometers':'laps';value=Number(value);}else if(['east','north'].includes(key))value=Number(value);
+ if(el.type==='number'&&(!el.value.trim()||!el.checkValidity())){lastError='请输入有效的数值';$('notice').textContent=lastError;return;}
+ await action('/api/replay',{action:'setting',key,value});
+};
+$('track-source').onchange=()=>{if($('track-source').value==='bundled')action('/api/replay',{action:'bundled'});else{$('track-file').click();$('track-source').value=latest?.settings?.trackSource||'bundled';}};
+$('track-file').onchange=async()=>{
+ const file=$('track-file').files[0];if(!file)return;
+ try{
+  if(file.size>4*1024*1024)throw Error('轨迹文件不能超过 4 MB');
+  const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('无法读取轨迹文件'));r.readAsDataURL(file);});
+  await action('/api/replay',{action:'import',name:file.name,data});
+ }catch(e){lastError=e.message;$('notice').textContent=lastError;}finally{$('track-file').value='';}
+};
 document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>action('/api/replay',{action:b.dataset.action}));
-function showPairing(){stopVideo();authenticated=false;online=false;geometry=null;$('screen').removeAttribute('src');$('pairing').hidden=false;$('controls').hidden=true;$('pair-button').disabled=false;}
+function showPairing(){stopVideo();authenticated=false;online=false;geometry=null;latest=null;pointer=null;updateAvailability();$('screen').removeAttribute('src');$('pairing').hidden=false;$('controls').hidden=true;$('pair-button').disabled=false;}
 function showControls(){authenticated=true;$('pairing').hidden=true;$('controls').hidden=false;state();}
 function b64(data){return btoa(String.fromCharCode(...new Uint8Array(data))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');}
 async function browserKeys(){
