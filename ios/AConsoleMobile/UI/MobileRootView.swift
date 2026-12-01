@@ -36,6 +36,7 @@ public final class MobileSettings: ObservableObject {
 }
 
 public struct MobileRootView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var engine: ReplayEngine
     @StateObject private var keepAlive = LocationKeepAlive()
     @StateObject private var settings = MobileSettings()
@@ -66,11 +67,15 @@ public struct MobileRootView: View {
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
         .task {
+            AcceptanceLog.record("app_started")
             engine.loadBundledTrack()
             if let data = try? PairingStore.load() {
                 pairingSummary = try? PairingStore.validate(data)
             }
             await refreshPreflight()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            AcceptanceLog.record("scene_phase", fields: ["phase": String(describing: phase)])
         }
         .fileImporter(isPresented: $importingTrack, allowedContentTypes: trackTypes) { result in
             if case let .success(url) = result {

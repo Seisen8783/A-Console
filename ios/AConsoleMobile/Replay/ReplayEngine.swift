@@ -211,6 +211,7 @@ public final class ReplayEngine: ObservableObject {
 
     public func startPlayback(fromIndex startIdx: Int? = nil) {
         guard !timeline.isEmpty else { return }
+        AcceptanceLog.record("playback_start", fields: ["duration": totalDuration])
         playbackTask?.cancel()
         let begin = min(max(0, startIdx ?? pointIndex ?? 0), timeline.count - 1)
         state = .playing
@@ -254,6 +255,7 @@ public final class ReplayEngine: ObservableObject {
     }
 
     public func restoreRealLocation() async {
+        AcceptanceLog.record("restore_requested")
         playbackTask?.cancel()
         playbackTask = nil
         state = .restoring
@@ -268,6 +270,7 @@ public final class ReplayEngine: ObservableObject {
             elapsed = 0
             state = .ready
             statusMessage = "已恢复真实定位"
+            AcceptanceLog.record("restore_success")
         } catch {
             state = .pendingRestore
             errorMessage = error.localizedDescription
@@ -279,6 +282,7 @@ public final class ReplayEngine: ObservableObject {
         guard let target = lastWrittenPoint else { return }
         let readback = TrackPoint(latitude: latitude, longitude: longitude, offset: 0)
         let delta = TrackMetrics.meters(readback, target)
+        AcceptanceLog.record("readback", fields: ["distance_meters": delta])
         let now = ContinuousClock.now
         if delta <= 15 {
             lastMatchedAt = now
@@ -356,9 +360,11 @@ public final class ReplayEngine: ObservableObject {
             readbackStatus = .verifying
         }
         try await session.setLocation(latitude: point.latitude, longitude: point.longitude)
+        AcceptanceLog.record("write_success", fields: ["offset": point.offset])
     }
 
     private func handleWriteFailure(_ error: Error) {
+        AcceptanceLog.record("write_failure", fields: ["kind": String(describing: type(of: error))])
         errorMessage = error.localizedDescription
         state = .pendingRestore
         statusMessage = "连接中断，请保持 LocalDevVPN 开启后重连或恢复定位"
