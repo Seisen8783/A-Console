@@ -469,6 +469,46 @@ final class ConsoleModel: ObservableObject {
 
     func refresh() { launch(.list) }
 
+    @MainActor
+    func ensureDeviceSelected() async -> String? {
+        if !deviceID.isEmpty { return deviceID }
+        if operation == .list {
+            for _ in 0..<50 {
+                if operation != .list { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if !deviceID.isEmpty { return deviceID }
+        }
+        guard let executable = Self.bridgeLauncher,
+              let bridge = Bundle.module.url(forResource: "device_bridge", withExtension: "py") else { return nil }
+        let discovered = await Task.detached { () -> [USBDevice] in
+            let task = Process()
+            let output = Pipe()
+            task.executableURL = executable.url
+            task.arguments = executable.prefix + ["-I", "-B", "-u", bridge.path, BridgeOperation.list.rawValue]
+            task.standardOutput = output
+            task.standardError = FileHandle.nullDevice
+            do { try task.run() } catch { return [] }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            for line in data.split(separator: 10) {
+                if let event = try? JSONDecoder().decode(BridgeEvent.self, from: Data(line)),
+                   event.kind == "devices", let list = event.devices {
+                    return list
+                }
+            }
+            return []
+        }.value
+        devices = discovered
+        if !devices.contains(where: { $0.id == deviceID }) {
+            deviceID = devices.first(where: { $0.id == pendingID })?.id ?? devices.first?.id ?? ""
+        }
+        if !busy {
+            status = devices.isEmpty ? "未发现 USB iPhone" : "USB 设备列表已更新"
+        }
+        return deviceID.isEmpty ? nil : deviceID
+    }
+
     func locateStart() {
         guard canAnchor else { return }
         pointIndex = nil

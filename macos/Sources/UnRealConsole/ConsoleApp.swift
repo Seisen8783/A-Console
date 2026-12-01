@@ -4,14 +4,18 @@ import UniformTypeIdentifiers
 
 @main
 struct ConsoleApp: App {
+    @AppStorage("consoleAppearance") private var appearance = "system"
+    init() { ConsoleFonts.register() }
     @NSApplicationDelegateAdaptor(ConsoleDelegate.self) private var delegate
 
     var body: some Scene {
         Window(AppInfo.name, id: "console") {
-            StartupView(model: .shared)
+            ConsoleThemeHost { StartupView(model: .shared) }
                 .frame(minWidth: 780, minHeight: 510)
         }
         .defaultSize(width: 960, height: 590)
+        .windowStyle(.hiddenTitleBar)
+        .commands { CommandMenu("外观") { Picker("外观", selection: $appearance) { Text("跟随系统").tag("system"); Text("浅色").tag("light"); Text("深色").tag("dark"); Text("纯黑").tag("black") } } }
     }
 }
 
@@ -29,6 +33,8 @@ final class ConsoleDelegate: NSObject, NSApplicationDelegate {
 
 struct ConsoleView: View {
     @ObservedObject var model: ConsoleModel
+    @Environment(\.consolePalette) private var palette
+    @State private var advancedExpanded = false
     @State private var importing = false
     @State private var showingGuide = false
     @State private var showingRemote = false
@@ -37,16 +43,25 @@ struct ConsoleView: View {
     private let trackTypes = ["gpx", "kmz", "kml"].compactMap { UTType(filenameExtension: $0) } + [.xml]
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
+        VStack(spacing: 0) {
+            header
             Divider()
-            workspace
+            if showingRemote {
+                RemoteProfileView(embedded: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 0) { sidebar; Divider(); workspace }
+            }
         }
+        .font(ConsoleFonts.regular(12))
+        .buttonStyle(ConsoleButtonStyle())
+        .background(palette.window)
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $showingGuide) {
             OnboardingView(firstLaunch: false) { showingGuide = false }
                 .frame(width: 620)
         }
-        .sheet(isPresented: $showingRemote) { RemoteProfileView() }
+
         .onOpenURL { url in
             if url.scheme == "aconsole" { FriendActivation.shared.callback(url); return }
             guard url.pathExtension.lowercased() == "acfriend" else { return }
@@ -62,45 +77,73 @@ struct ConsoleView: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text(AppInfo.name).font(ConsoleFonts.semibold(15)).foregroundStyle(palette.text)
+            Spacer()
+            Button { showingGuide = true } label: { Image(systemName: "questionmark.circle").font(.system(size: 16)) }
+                .buttonStyle(.plain).help("使用引导")
+            Link(destination: AppInfo.repositoryURL) { GitHubMark().frame(width: 16, height: 16) }.buttonStyle(.plain).help("GitHub")
+        }
+        .overlay { navigationTabs }
+        .foregroundStyle(palette.secondary)
+        .padding(.leading, 84).padding(.trailing, 22)
+        .frame(height: 52)
+    }
+
+    @ViewBuilder
+    private var navigationTabs: some View {
+        HStack(spacing: 4) {
+            navigationTab("轨迹回放", selected: !showingRemote) { showingRemote = false }
+            navigationTab("远程连接配置", selected: showingRemote) { showingRemote = true }
+        }
+        .padding(4)
+        .background {
+            if #available(macOS 26.0, *) {
+                Capsule().fill(palette.sidebar.opacity(0.28))
+                    .glassEffect(.regular, in: Capsule())
+            } else {
+                Capsule().fill(palette.sidebar)
+            }
+        }
+    }
+
+    private func navigationTab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(ConsoleFonts.medium(12))
+                .foregroundStyle(palette.dark ? Color.white : Color.black)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(
+                    selected
+                        ? (palette.dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08))
+                        : Color.clear,
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
     private var sidebar: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label(AppInfo.name, systemImage: "location.circle.fill")
-                    .font(.system(size: 20, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(Color.accentColor)
-                Text(AppVersion.current.display)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
-            }
-
-            Link(destination: AppInfo.repositoryURL) {
-                Label("GitHub Repository", systemImage: "arrow.up.right.square")
-            }
-
-            Button { showingGuide = true } label: {
-                Label("使用引导", systemImage: "questionmark.circle")
-            }
-
-            Button { showingRemote = true } label: {
-                Label("远程连接配置", systemImage: "network")
-            }
-
-            VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("USB 设备").font(.headline)
+                    Text("USB 设备").font(ConsoleFonts.medium(13))
                     Spacer()
                     Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.plain)
                         .help("刷新设备列表")
                         .accessibilityLabel("刷新设备列表")
                         .disabled(model.busy)
                 }
                 if model.devices.isEmpty {
                     // 未连接设备时不显示提示文字，列表区留白。
-                    EmptyView()
+                    HStack { Image(systemName: "iphone"); Text("—"); Spacer() }
+                        .foregroundStyle(.secondary).padding(8)
+                        .background(palette.field, in: RoundedRectangle(cornerRadius: 8))
                 } else {
                     Picker("iPhone", selection: $model.deviceID) {
                         ForEach(model.devices) { device in
@@ -112,20 +155,57 @@ struct ConsoleView: View {
                     if let device = model.devices.first(where: { $0.id == model.deviceID }) {
                         Text([device.version.isEmpty ? nil : "iOS " + device.version, device.detail]
                             .compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption)
+                            .font(ConsoleFonts.regular(11))
                             .foregroundStyle(.secondary)
                     }
                 }
             }
 
-            VStack(alignment: .leading, spacing: 9) {
-                Text("轨迹文件").font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("轨迹文件").font(ConsoleFonts.medium(13))
+                if model.route?.untimedSegments != nil {
+                    HStack {
+                        Text("回放配速")
+                        TextField("7:29", text: Binding(get: { model.paceInput }, set: { model.setPace($0) }))
+                            .textFieldStyle(.roundedBorder)
+                            .monospacedDigit()
+                            .frame(width: 60)
+                            .accessibilityLabel("回放配速，分秒")
+                            .disabled(!model.canEditSettings)
+                        Text("分/公里").foregroundStyle(.secondary)
+                    }
+                    if model.invalidPace {
+                        Text("请输入分:秒，例如 7:29。")
+                            .font(ConsoleFonts.regular(11))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                lengthModeFields
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        advancedExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: advancedExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("进阶数据设定").font(ConsoleFonts.medium(13))
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(palette.text)
+                .accessibilityLabel("进阶数据设定")
+
+                if advancedExpanded {
+                    VStack(alignment: .leading, spacing: 8) {
                 Picker("轨迹来源", selection: trackSourceBinding) {
                     ForEach(TrackSource.allCases) { source in
                         Text(source.displayName).tag(source)
                     }
                 }
-                .labelsHidden()
                 .disabled(model.busy)
                 .help("默认路径为内置的校园跑走廊；本地导入会打开文件选择器。")
                 Picker("坐标基准", selection: Binding(get: { model.coordinateSystem },
@@ -147,81 +227,56 @@ struct ConsoleView: View {
                 .disabled(model.busy)
                 .help(model.reportAlignment.help)
                 calibrationFields
-                if model.route?.untimedSegments != nil {
-                    HStack {
-                        Text("回放配速")
-                        TextField("7:29", text: Binding(get: { model.paceInput }, set: { model.setPace($0) }))
-                            .textFieldStyle(.roundedBorder)
-                            .monospacedDigit()
-                            .frame(width: 60)
-                            .accessibilityLabel("回放配速，分秒")
-                            .disabled(!model.canEditSettings)
-                        Text("分/公里").foregroundStyle(.secondary)
-                    }
-                    if model.invalidPace {
-                        Text("请输入分:秒，例如 7:29。")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                }
                 if let loop = model.loop {
-                    Toggle("使用单圈中线", isOn: Binding(get: { model.useCenterline }, set: { model.setCenterline($0) }))
+                    Toggle("使用单圈中线", isOn: Binding(get: { model.useCenterline }, set: { model.setCenterline($0) })).toggleStyle(.switch).controlSize(.mini)
                         .disabled(model.busy)
                     if model.useCenterline {
-                        Text("由 \(loop.sourceLaps) 圈拟合 · 每圈约 \(Int(loop.meters.rounded())) 米")
-                            .font(.caption)
+                        Text("\(loop.sourceLaps) 圈 · \(Int(loop.meters.rounded())) m")
+                            .font(ConsoleFonts.regular(11))
                             .foregroundStyle(.secondary)
                     }
                 }
-                lengthModeFields
+                    }
+                    .padding(.top, 8)
+                }
                 if model.paused && model.settingsChanged && !model.invalidPace &&
                     model.lapCount != nil && !model.lapBelowCurrent && !model.lapLimitExceeded {
                     Text("正在同步设置…")
-                        .font(.caption)
+                        .font(ConsoleFonts.regular(11))
                         .foregroundStyle(.secondary)
                 }
                 if let issue = model.importError ?? model.route?.timingIssue {
-                    Text(issue).font(.caption).foregroundStyle(.orange)
+                    Text(issue).font(ConsoleFonts.regular(11)).foregroundStyle(.orange)
                 }
             }
-
-            Button { model.applyCampusRunPreset() } label: {
-                Label("校园跑模式", systemImage: "flag.checkered")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.busy)
-            .help("一键套用校园跑设置：内置轨迹、标定偏移 东 -17.2 / 北 -11.5、上报口径「原样」、配速 8'00\"、1.50 km")
 
             Spacer()
             if let serial = model.pendingID, !model.busy {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Label("设备 …\(serial.suffix(5)) 待重置", systemImage: "exclamationmark.triangle")
-                        .font(.callout)
+                        .font(ConsoleFonts.regular(12))
                         .foregroundStyle(.orange)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Button("忽略") { model.dismissPending() }
                         .buttonStyle(.borderless)
-                        .font(.caption)
+                        .font(ConsoleFonts.regular(11))
                         .foregroundStyle(.secondary)
                         .help("清除该设备的待重置提醒，不影响当前连接的 iPhone")
                 }
             }
-            Button { model.locateStart() } label: { Label("接管定位权限", systemImage: "mappin.circle") }
-                .buttonStyle(.borderedProminent)
-                .foregroundStyle(.white)
-                .disabled(!model.canAnchor)
-            Button { model.restore() } label: { Label("重置位置", systemImage: "location.slash") }
-                .buttonStyle(.borderedProminent)
-                .foregroundStyle(.white)
-                .disabled(!model.canRestore)
+            HStack(spacing: 8) {
+                Button("接管定位权限") { model.locateStart() }
+                    .buttonStyle(ConsoleButtonStyle(primary: true)).disabled(!model.canAnchor)
+                Button("重置位置") { model.restore() }
+                    .buttonStyle(ConsoleButtonStyle()).disabled(!model.canRestore)
+            }
+
         }
-        .padding(22)
-        }
-        .frame(width: 255)
+        .padding(20)
+        .frame(width: 262)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(.regularMaterial)
+        .background(palette.sidebar)
     }
 
     /// 轨迹来源下拉框。
@@ -281,16 +336,16 @@ struct ConsoleView: View {
             if model.lengthMode == .laps {
                 if model.lapBelowCurrent {
                     Text("至少为当前第 \(model.currentLap) 圈。")
-                        .font(.caption)
+                        .font(ConsoleFonts.regular(11))
                         .foregroundStyle(.orange)
                 } else if model.lapCount == nil || model.lapLimitExceeded {
                     Text(model.lapLimitExceeded ? "轨迹过长，请减少圈数。" : "请输入 1 至 99 圈。")
-                        .font(.caption)
+                        .font(ConsoleFonts.regular(11))
                         .foregroundStyle(.orange)
                 }
             } else if model.invalidKilometers {
                 Text("请输入 0 以上的公里数，最多 1000。")
-                    .font(.caption)
+                    .font(ConsoleFonts.regular(11))
                     .foregroundStyle(.orange)
             }
         }
@@ -318,30 +373,16 @@ struct ConsoleView: View {
 
 
     private var calibrationFields: some View {
-        DisclosureGroup("标定偏移（米）") {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    TextField("东", text: eastBinding)
-                        .textFieldStyle(.roundedBorder)
-                        .monospacedDigit()
-                        .frame(width: 62)
-                        .accessibilityLabel("标定偏移东向，米")
-                    Text("东").foregroundStyle(.secondary)
-                    TextField("北", text: northBinding)
-                        .textFieldStyle(.roundedBorder)
-                        .monospacedDigit()
-                        .frame(width: 62)
-                        .accessibilityLabel("标定偏移北向，米")
-                    Text("北").foregroundStyle(.secondary)
-                }
-                .disabled(model.busy)
-                Text("把轨迹平移到服务端围栏的位置。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 6)
-        }
+        HStack(spacing: 4) {
+            Text("标定偏移").foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text("东").foregroundStyle(.secondary)
+            TextField("东", text: eastBinding).frame(width: 48)
+                .accessibilityLabel("标定偏移东向，米")
+            Text("北").foregroundStyle(.secondary)
+            TextField("北", text: northBinding).frame(width: 48)
+                .accessibilityLabel("标定偏移北向，米")
+        }.textFieldStyle(.roundedBorder).disabled(model.busy)
     }
 
     private var eastBinding: Binding<String> {
@@ -372,34 +413,16 @@ struct ConsoleView: View {
 
     private var workspace: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if model.campusRunPresetApplied {
-                CampusRunChecklist(model: model)
-            }
-            HStack(alignment: .firstTextBaseline) {
-                Text("轨迹回放").font(.title2.weight(.semibold))
+
+            HStack {
+                Text("轨迹回放").font(ConsoleFonts.semibold(18))
                 Spacer()
-                if let route = model.route {
-                    if model.playing && model.hasStarted && !model.paused {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text("预计 \(context.date.addingTimeInterval(max(0, model.totalDuration - model.elapsed - context.date.timeIntervalSince(model.elapsedUpdatedAt))), format: .dateTime.hour().minute()) 完成")
-                        }
-                        .font(.callout)
-                    } else if model.playing && model.paused && model.hasStarted {
-                        Text("已暂停，预计时间待续播").font(.callout).foregroundStyle(.secondary)
-                    }
-                    if model.showsLap {
-                        Text("第 \(model.currentLap) / \(model.timelineLaps) 圈")
-                            .fontWeight(.semibold)
-                    }
-                    Text("\(model.timeline.count) 点")
-                    if route.timingIssue == nil { Text(duration(model.totalDuration)) }
-                    meterProgress
-                }
+                if model.showsLap { Text("第 \(model.currentLap) / \(model.timelineLaps) 圈").foregroundStyle(.secondary) }
+                Text(model.status).font(ConsoleFonts.regular(11)).foregroundStyle(.secondary).lineLimit(1)
             }
-            .monospacedDigit()
 
             ZStack {
-                RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor))
+                RoundedRectangle(cornerRadius: 12).fill(palette.surface)
                 if let route = model.route {
                     RouteCanvas(route: route, activeIndex: model.previewIndex)
                         .accessibilityLabel("轨迹折线预览")
@@ -408,7 +431,7 @@ struct ConsoleView: View {
                         Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
                             .font(.system(size: 34))
                             .foregroundStyle(.secondary)
-                        Text("将 GPX、KMZ 或 KML 拖到这里").font(.headline)
+                        Text("将 GPX、KMZ 或 KML 拖到这里").font(ConsoleFonts.medium(13))
                         Button("选择文件") { importing = true }.disabled(model.busy)
                     }
                 }
@@ -424,6 +447,12 @@ struct ConsoleView: View {
                 return true
             } isTargeted: { dragTarget = $0 && !model.busy }
 
+            HStack(spacing: 16) {
+                replayMetric("已模拟", "\(formatMeters(model.simulatedMeters)) / \(formatMeters(model.totalMeters))")
+                replayMetric("配速", "\(model.paceInput) /km")
+                replayMetric("总时长", duration(model.totalDuration))
+                replayMetric("轨迹点", "\((model.pointIndex ?? -1) + 1) / \(model.timeline.count)")
+            }
             VStack(alignment: .leading, spacing: 7) {
                 if !model.timeline.isEmpty {
                     let completed = model.pointIndex.map { $0 + 1 } ?? 0
@@ -449,39 +478,37 @@ struct ConsoleView: View {
                         }
                         Text("\(completed) / \(model.timeline.count)")
                     }
-                    .font(.caption.monospacedDigit())
+                    .font(ConsoleFonts.regular(11).monospacedDigit())
                     .foregroundStyle(.secondary)
                 }
                 HStack {
-                    if model.busy && model.pointIndex == nil {
-                        ProgressView().controlSize(.small)
-                    }
-                    Text(model.status).font(.callout)
+                    Button { model.restart() } label: { Label("从起点重播", systemImage: "arrow.counterclockwise") }
+                        .buttonStyle(.plain).disabled(!model.canRestart)
                     Spacer()
                     if model.playing && !model.paused {
                         Button("暂停") { model.pause() }
-                            .buttonStyle(.borderedProminent)
-                            .foregroundStyle(.white)
-                            .disabled(model.stopping)
+                            .buttonStyle(ConsoleButtonStyle(primary: true)).disabled(model.stopping)
+                    } else {
+                        Button(model.paused && model.hasStarted ? "继续回放" : "开始回放") { model.start() }
+                            .buttonStyle(ConsoleButtonStyle(primary: true)).disabled(!model.canPlay)
                     }
-                    Button("从起点重播") { model.restart() }
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(.white)
-                        .disabled(!model.canRestart)
-                    Button { model.start() } label: { Label(model.paused && model.hasStarted ? "继续回放" : "开始回放", systemImage: "play.fill") }
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(.white)
-                        .disabled(!model.canPlay)
-                }
+                }.padding(8).background(palette.surface, in: RoundedRectangle(cornerRadius: 15))
                 if let error = model.error {
                     Text(error)
-                        .font(.caption)
+                        .font(ConsoleFonts.regular(11))
                         .foregroundStyle(.red)
                         .textSelection(.enabled)
                 }
             }
         }
-        .padding(24)
+        .padding(20)
+    }
+
+    private func replayMetric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(ConsoleFonts.regular(11)).foregroundStyle(.secondary)
+            Text(value).font(ConsoleFonts.medium(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func open(_ url: URL) {
@@ -506,10 +533,10 @@ private struct CampusRunChecklist: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Label("校园跑流程", systemImage: "flag.checkered")
-                    .font(.headline)
+                    .font(ConsoleFonts.medium(13))
                 Spacer()
                 Text("点一下勾掉已完成的步骤")
-                    .font(.caption)
+                    .font(ConsoleFonts.regular(11))
                     .foregroundStyle(.secondary)
             }
             ForEach(Array(CampusRunPreset.steps.enumerated()), id: \.offset) { index, step in
@@ -520,9 +547,9 @@ private struct CampusRunChecklist: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(step.title)
                                 .strikethrough(done.contains(index))
-                                .font(.callout)
+                                .font(ConsoleFonts.regular(12))
                             Text(step.detail)
-                                .font(.caption)
+                                .font(ConsoleFonts.regular(11))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -539,7 +566,7 @@ private struct CampusRunChecklist: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                         Text(caution)
-                            .font(.caption)
+                            .font(ConsoleFonts.regular(11))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -551,7 +578,7 @@ private struct CampusRunChecklist: View {
                 setting("配速", "\(model.paceInput)\" / 公里")
                 setting("目标", "\(model.targetKilometers.isEmpty ? "—" : model.targetKilometers) km")
             }
-            .font(.caption)
+            .font(ConsoleFonts.regular(11))
             .foregroundStyle(.secondary)
         }
         .padding(14)
@@ -577,6 +604,7 @@ private struct CampusRunChecklist: View {
 private struct RouteCanvas: View {
     let route: TrackRoute
     let activeIndex: Int?
+    @Environment(\.consolePalette) private var palette
 
     var body: some View {
         Canvas { context, size in
@@ -597,12 +625,9 @@ private struct RouteCanvas: View {
             }
 
             var grid = Path()
-            for x in stride(from: 20.0, to: size.width, by: 24) {
-                for y in stride(from: 20.0, to: size.height, by: 24) {
-                    grid.addEllipse(in: CGRect(x: x, y: y, width: 2, height: 2))
-                }
-            }
-            context.fill(grid, with: .color(.secondary.opacity(0.18)))
+            for x in stride(from: 0.0, to: size.width, by: 64) { grid.move(to: CGPoint(x: x, y: 0)); grid.addLine(to: CGPoint(x: x, y: size.height)) }
+            for y in stride(from: 0.0, to: size.height, by: 64) { grid.move(to: CGPoint(x: 0, y: y)); grid.addLine(to: CGPoint(x: size.width, y: y)) }
+            context.stroke(grid, with: .color(palette.secondary.opacity(0.08)), lineWidth: 0.5)
 
             var track = Path()
             var completed = Path()
@@ -615,19 +640,19 @@ private struct RouteCanvas: View {
                     if index <= (activeIndex ?? -1) { completed.addLine(to: points[index]) }
                 }
             }
-            let stroke = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
-            context.stroke(track, with: .color(.accentColor.opacity(0.38)), style: stroke)
-            context.stroke(completed, with: .color(.accentColor), style: stroke)
+            let stroke = StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+            context.stroke(track, with: .color(palette.accent), style: stroke)
+            context.stroke(completed, with: .color(palette.accent), style: stroke)
 
-            let markers: [(CGPoint, Color)] = [(points[0], .green), (points[points.count - 1], .orange)]
-            for (point, color) in markers {
-                context.fill(Path(ellipseIn: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)),
-                             with: .color(color))
+            if activeIndex == nil {
+                let point = points[0]
+                context.fill(Path(ellipseIn: CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14)), with: .color(palette.accent.opacity(0.18)))
+                context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)), with: .color(palette.accent))
             }
             if let activeIndex, points.indices.contains(activeIndex) {
                 let point = points[activeIndex]
                 let ring = Path(ellipseIn: CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14))
-                context.fill(ring, with: .color(.accentColor))
+                context.fill(ring, with: .color(palette.accent))
                 context.stroke(ring, with: .color(.white), lineWidth: 2)
             }
         }

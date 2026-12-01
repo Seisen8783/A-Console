@@ -8,6 +8,7 @@ local.properties
 .backup/
 .workbuddy/
 *.swp
+*.acfriend
 
 # Android / HarmonyOS：已从仓库移出，代码仅保留在本地工作区
 android/

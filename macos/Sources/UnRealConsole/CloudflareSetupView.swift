@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CloudflareSetupView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.consolePalette) private var palette
     @State private var form = CloudflareSetup()
     @State private var saving = false
     @State private var message = ""
@@ -23,32 +24,25 @@ struct CloudflareSetupView: View {
                 Button("打开好友管理页") { FriendAdministration.shared.open(savedAdminURL) }
                 Spacer()
             } else {
-                Text("仅在提交时使用所填内容，直接保存到 Cloudflare Worker 的运行时 Secrets；不会生成配置明文文件，也不会读取已保存的密钥。")
-                    .font(.callout).foregroundStyle(.secondary)
-                Form {
-                    Section("已部署的授权服务") {
-                        TextField("服务地址", text: $form.serviceOrigin, prompt: Text("https://你的服务域名"))
-                        TextField("Worker 名称", text: $form.worker)
-                        TextField("Account ID", text: $form.accountID)
-                        TextField("Zone ID", text: $form.zoneID)
-                        TextField("设备域名后缀", text: $form.remoteDomain, prompt: Text("example.com"))
-                    }
-                    Section("管理员与邀请") {
-                        TextField("管理员邮箱（备注）", text: $form.adminEmails, prompt: Text("多个邮箱用英文逗号分隔"))
-                        Text("会登记此 Mac 的硬件公钥作为管理员身份；好友使用加密邀请激活，不再验证邮箱归属。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Section("密钥（不在本机保存）") {
-                        SecureField("部署 Token", text: $form.deploymentToken)
-                        Text("需要所选账号的 Workers Scripts 编辑权限，仅用于本次提交，不会发送给好友或存入 Worker。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        SecureField("服务运行 Token", text: $form.runtimeToken, prompt: Text("已有 Token 时留空保留"))
-                        Text("需要指定账号的 Tunnel 编辑权限，以及指定 Zone 的 DNS 编辑权限。此 Token 只保存到 Worker Secrets。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }.formStyle(.grouped).disabled(saving)
-                Text("请先部署新版 Worker 并配置 HTTPS 域名。本表单写入运行时配置；缺失的邀请密钥会自动生成，已有邀请密钥会保留。")
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("已部署的授权服务").font(ConsoleFonts.medium(13))
+                        field("服务地址", \.serviceOrigin)
+                        field("Worker 名称", \.worker)
+                        field("Account ID", \.accountID)
+                        field("Zone ID", \.zoneID)
+                        field("设备域名后缀", \.remoteDomain)
+                    }.frame(maxWidth: .infinity).padding(16).background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("管理员与邀请").font(ConsoleFonts.medium(13))
+                        field("管理员邮箱（备注）", \.adminEmails)
+                        Divider()
+                        Text("密钥").font(ConsoleFonts.medium(13))
+                        field("部署 Token", \.deploymentToken, secure: true)
+                        field("服务运行 Token", \.runtimeToken, secure: true)
+                    }.frame(maxWidth: .infinity).padding(16).background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+                }.disabled(saving)
+                Spacer(minLength: 0)
                 HStack {
                     if saving { ProgressView().controlSize(.small); Text("正在读取本机身份并写入 Worker Secrets…") }
                     Spacer()
@@ -58,9 +52,20 @@ struct CloudflareSetupView: View {
             }
             if !message.isEmpty { Text(message).font(.callout).foregroundStyle(.red) }
         }
-        .padding(24).frame(width: 650, height: 680)
+        .padding(24).frame(width: 760, height: 440)
+        .font(ConsoleFonts.regular(12)).buttonStyle(ConsoleButtonStyle()).background(palette.window)
         .interactiveDismissDisabled(saving)
         .onDisappear { form = CloudflareSetup() }
+    }
+
+    private func field(_ title: String, _ keyPath: WritableKeyPath<CloudflareSetup, String>, secure: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(.secondary).frame(width: 104, alignment: .leading)
+            Group {
+                if secure { SecureField("", text: Binding(get: { form[keyPath: keyPath] }, set: { form[keyPath: keyPath] = $0 })) }
+                else { TextField("", text: Binding(get: { form[keyPath: keyPath] }, set: { form[keyPath: keyPath] = $0 })) }
+            }.textFieldStyle(.roundedBorder).accessibilityLabel(title)
+        }.frame(height: 32)
     }
 
     private func submit() {

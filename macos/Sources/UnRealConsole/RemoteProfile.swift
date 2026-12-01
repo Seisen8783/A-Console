@@ -24,8 +24,13 @@ struct FriendInvitation: Codable, Equatable {
     }
 }
 
+struct StoredRemoteProfile: Equatable {
+    let invitation: FriendInvitation
+    let canExportBackup: Bool
+}
+
 enum ProfileError: LocalizedError {
-    case unsupported, invalid, wrongMachine, keychain(OSStatus), oversized
+    case unsupported, invalid, wrongMachine, keychain(OSStatus), oversized, exportDisallowed
     var errorDescription: String? {
         switch self {
         case .unsupported: return "不支持此配置文件版本。"
@@ -33,6 +38,7 @@ enum ProfileError: LocalizedError {
         case .wrongMachine: return "无法解密此备份。请在导出它的 Mac 上恢复；密钥丢失时需要重新邀请。"
         case .keychain: return "无法读取本机安全配置。"
         case .oversized: return "配置文件超过 256 KB 限制。"
+        case .exportDisallowed: return "从加密备份恢复的配置不可再次导出。"
         }
     }
 }
@@ -72,47 +78,124 @@ struct HardwareProfileKeyStore: ProfileKeyStore {
 
 struct ProfileCodec {
     static let limit = 262_144
-    private static let aad = Data("aconsole.machine-backup:1".utf8)
+    private static let backupAAD = Data("aconsole.machine-backup:1".utf8)
+    private static let localAAD = Data("aconsole.local-profile:1".utf8)
     private struct Backup: Codable {
         let format: String
         let version: Int
         let sealed: Data
     }
+    private struct LocalPayload: Codable {
+        let invitation: FriendInvitation
+        let canExportBackup: Bool
+    }
     let keys: any ProfileKeyStore
 
     func decode(_ data: Data) throws -> FriendInvitation {
+        try decodeImport(data).invitation
+    }
+
+    func decodeImport(_ data: Data) throws -> StoredRemoteProfile {
         guard data.count <= Self.limit else { throw ProfileError.oversized }
         let decoder = JSONDecoder()
         let header: [String: Any]
         do { header = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:] }
         catch { throw ProfileError.invalid }
         let invitation: FriendInvitation
-        if header["format"] as? String == "aconsole.machine-backup" {
-            let backup: Backup
-            do { backup = try decoder.decode(Backup.self, from: data) }
-            catch { throw ProfileError.invalid }
-            guard backup.version == 1 else { throw ProfileError.unsupported }
+        let canExportBackup: Bool
+        switch header["format"] as? String {
+        case "aconsole.machine-backup":
+            let backup = try decodeEnvelope(data, using: decoder)
             let key = try keys.key()
             do {
                 let clear = try AES.GCM.open(AES.GCM.SealedBox(combined: backup.sealed),
-                                             using: key, authenticating: Self.aad)
+                                             using: key, authenticating: Self.backupAAD)
                 invitation = try decoder.decode(FriendInvitation.self, from: clear)
             } catch { throw ProfileError.wrongMachine }
-        } else {
+            canExportBackup = false
+        case "aconsole.local-profile":
+            let backup = try decodeEnvelope(data, using: decoder)
+            let key = try keys.key()
+            do {
+                let clear = try AES.GCM.open(AES.GCM.SealedBox(combined: backup.sealed),
+                                             using: key, authenticating: Self.localAAD)
+                invitation = try decoder.decode(LocalPayload.self, from: clear).invitation
+            } catch { throw ProfileError.wrongMachine }
+            canExportBackup = false
+        default:
             do { invitation = try decoder.decode(FriendInvitation.self, from: data) }
             catch { throw ProfileError.invalid }
+            canExportBackup = true
         }
         try invitation.validate()
-        return invitation
+        return StoredRemoteProfile(invitation: invitation, canExportBackup: canExportBackup)
+    }
+
+    func decodeStored(_ data: Data) throws -> StoredRemoteProfile {
+        guard data.count <= Self.limit else { throw ProfileError.oversized }
+        let decoder = JSONDecoder()
+        let header: [String: Any]
+        do { header = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:] }
+        catch { throw ProfileError.invalid }
+        switch header["format"] as? String {
+        case "aconsole.local-profile":
+            let backup = try decodeEnvelope(data, using: decoder)
+            let key = try keys.key()
+            let payload: LocalPayload
+            do {
+                let clear = try AES.GCM.open(AES.GCM.SealedBox(combined: backup.sealed),
+                                             using: key, authenticating: Self.localAAD)
+                payload = try decoder.decode(LocalPayload.self, from: clear)
+            } catch { throw ProfileError.wrongMachine }
+            try payload.invitation.validate()
+            return StoredRemoteProfile(invitation: payload.invitation, canExportBackup: payload.canExportBackup)
+        case "aconsole.machine-backup":
+            let backup = try decodeEnvelope(data, using: decoder)
+            let key = try keys.key()
+            let invitation: FriendInvitation
+            do {
+                let clear = try AES.GCM.open(AES.GCM.SealedBox(combined: backup.sealed),
+                                             using: key, authenticating: Self.backupAAD)
+                invitation = try decoder.decode(FriendInvitation.self, from: clear)
+            } catch { throw ProfileError.wrongMachine }
+            try invitation.validate()
+            return StoredRemoteProfile(invitation: invitation, canExportBackup: true)
+        default:
+            throw ProfileError.invalid
+        }
+    }
+
+    func encodeStored(_ profile: StoredRemoteProfile) throws -> Data {
+        try profile.invitation.validate()
+        let payload = LocalPayload(invitation: profile.invitation, canExportBackup: profile.canExportBackup)
+        let sealed = try AES.GCM.seal(JSONEncoder().encode(payload), using: keys.key(),
+                                      authenticating: Self.localAAD)
+        guard let combined = sealed.combined else { throw ProfileError.invalid }
+        let result = try JSONEncoder().encode(Backup(format: "aconsole.local-profile", version: 1, sealed: combined))
+        guard result.count <= Self.limit else { throw ProfileError.oversized }
+        return result
+    }
+
+    func encodeBackup(_ profile: StoredRemoteProfile) throws -> Data {
+        guard profile.canExportBackup else { throw ProfileError.exportDisallowed }
+        return try encodeBackup(profile.invitation)
     }
 
     func encodeBackup(_ invitation: FriendInvitation) throws -> Data {
         try invitation.validate()
         let sealed = try AES.GCM.seal(JSONEncoder().encode(invitation), using: keys.key(),
-                                      authenticating: Self.aad)
+                                      authenticating: Self.backupAAD)
         guard let combined = sealed.combined else { throw ProfileError.invalid }
         let result = try JSONEncoder().encode(Backup(format: "aconsole.machine-backup", version: 1, sealed: combined))
         guard result.count <= Self.limit else { throw ProfileError.oversized }
         return result
+    }
+
+    private func decodeEnvelope(_ data: Data, using decoder: JSONDecoder) throws -> Backup {
+        let backup: Backup
+        do { backup = try decoder.decode(Backup.self, from: data) }
+        catch { throw ProfileError.invalid }
+        guard backup.version == 1 else { throw ProfileError.unsupported }
+        return backup
     }
 }

@@ -1,10 +1,16 @@
 # A Console
 
+macOS 2.0.69 已生成本地 DMG，包含最新客户端、网页远控重设计、横向/纵向切换与全屏入口，以及针对当前网络连接问题的 HTTP/2 隧道设置。网页自动全屏和方向锁取决于浏览器支持；拒绝原生全屏时可使用横向布局和手动全屏按钮。本版本安装包未公开发布，GitHub/Gitee 下载入口保持现有版本；本机配置备份单独保存，不随源码或安装包分发。
+
 通过 USB 连接自己的测试 iPhone，在 macOS 或 Windows 上预览和回放 GPX、KMZ 或 KML 轨迹。控制台支持定位到轨迹起点、暂停与继续、调整回放配速和圈数，也可以查看预计完成时间。
 
 手机无需安装额外 App、越狱或开发者账号。本工具用于定位与轨迹的开发测试，其他 App 是否显示模拟位置取决于各自的处理方式。
 
 ## macOS 远控开发预览
+
+2.0.61 在 macOS 26 及以上为顶部两个导航 Tab 使用系统 Liquid Glass 效果，其他界面维持原有样式。应用已安装并启动，DMG 已生成，GitHub 附件上传进行中。DMG 超过 Gitee 的 100 MB 单文件限制，无法同步二进制。
+
+2.0.60 重新设计 macOS 主窗口，加入浅色、深色与纯黑外观、阿里巴巴普惠体 3.0、进阶数据折叠区及原生配对小窗口；移除校园跑模式入口和液态玻璃效果。应用已在本机安装，DMG 校验通过。[GitHub 2.0.60 DMG 下载](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg) · [SHA-256](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg.sha256)。Gitee 二进制镜像受 100 MB 单文件限制未完成。
 
 macOS 新增管理员“填写配置”表单（直接写入 Worker Secrets）、加密好友配置导入/备份、生成与复制控制链接、本机手机画面和回放控制。2.0.59 使用 Mac 确认浏览器配对和无邮件邀请激活，修复配对弹窗遮挡，改用本机私有硬件密钥记录避免登录钥匙串弹窗，并接入原生 HEVC 连续视频。iPhone 12 / iOS 27.2 浏览器实测约 20–30fps，稳定 60fps、iOS 26 和长时间验收尚未完成。旧 Access 邮件策略已切换为应用认证，本机代理导致的 1033 已通过限定隧道与服务域名直连恢复。详见[实施状态](docs/macOS-远控实施进度.md)和[自部署说明](cloudflare/README.md)。
 

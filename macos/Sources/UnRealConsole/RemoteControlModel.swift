@@ -6,6 +6,7 @@ import CoreImage.CIFilterBuiltins
 final class RemoteControlModel: ObservableObject {
     static let shared = RemoteControlModel()
     @Published private(set) var running = false
+    @Published private(set) var starting = false
     @Published private(set) var message = "本机远控未启动"
     @Published private(set) var publicRunning = false
     @Published private(set) var publicConnecting = false
@@ -13,7 +14,7 @@ final class RemoteControlModel: ObservableObject {
     @Published private(set) var pairedBrowsers: [PairedBrowser] = []
     @Published private(set) var pairingQueue: [[String: Any]] = []
     private var pairingAlertID: String?
-    private var pairingAlert: NSAlert?
+    private var pairingAlert: ConsolePairingAlert?
 
     private var tunnel: Process?
     private var renewal: Task<Void, Never>?
@@ -27,12 +28,50 @@ final class RemoteControlModel: ObservableObject {
     private var activity: NSObjectProtocol?
     private var selectedDevice = ""
     private var generation = UUID()
+    private var autoConnectPublic = false
+
+    private var hasActiveGrant: Bool {
+        guard let invitation = RemoteProfileModel.shared.invitation else { return false }
+        return FriendActivation.shared.hasGrant(invitation)
+    }
+
+    var statusLabel: String {
+        if starting { return "正在启动" }
+        if publicConnecting { return "正在连接公网" }
+        if publicRunning { return "公网已开启" }
+        if running { return "仅本机已开启" }
+        return "已停止"
+    }
 
     func start() {
+        guard !running, !starting else { return }
+        guard !RemoteProfileModel.shared.loading else { message = "正在读取本机安全配置，请稍后重试"; return }
+        let model = ConsoleModel.shared
+        if model.deviceID.isEmpty {
+            starting = true
+            message = "正在检测 USB iPhone…"
+            let current = UUID()
+            generation = current
+            Task { [weak self] in
+                let found = await model.ensureDeviceSelected()
+                guard let self, self.generation == current, self.starting else { return }
+                self.starting = false
+                guard found != nil else {
+                    self.message = "未检测到 USB iPhone，请用数据线连接手机并解锁信任此 Mac"
+                    return
+                }
+                self.startWithSelectedDevice()
+            }
+            return
+        }
+        startWithSelectedDevice()
+    }
+
+    private func startWithSelectedDevice() {
         guard !running else { return }
         guard !RemoteProfileModel.shared.loading else { message = "正在读取本机安全配置，请稍后重试"; return }
         let model = ConsoleModel.shared
-        guard !model.deviceID.isEmpty else { message = "请先刷新并选择 USB iPhone"; return }
+        guard !model.deviceID.isEmpty else { message = "未检测到 USB iPhone，请用数据线连接手机并解锁信任此 Mac"; return }
         guard let launcher = ConsoleModel.bridgeLauncher,
               let script = Bundle.module.url(forResource: "remote_server", withExtension: "py"),
               let page = Bundle.module.url(forResource: "RemoteWeb", withExtension: nil)?.appendingPathComponent("index.html")
@@ -120,7 +159,7 @@ final class RemoteControlModel: ObservableObject {
                 let part = reader.availableData
                 if part.isEmpty { break }
                 buffer.append(part)
-                if buffer.count > 65536 { task.terminate(); break }
+                if buffer.count > 6 * 1024 * 1024 { task.terminate(); break }
                 while let end = buffer.firstIndex(of: 10) {
                     let line = Data(buffer.prefix(upTo: end)); buffer.removeSubrange(...end)
                     Task { @MainActor in
@@ -149,18 +188,27 @@ final class RemoteControlModel: ObservableObject {
             pairedBrowsers = devices
         } else if event["kind"] as? String == "ready", let address = event["url"] as? String,
            let url = URL(string: address), url.host == "127.0.0.1", url.scheme == "http" {
-            link = url; localLink = url; message = "本机网页已就绪；公网连接尚未启用"
+            localLink = url
+            if autoConnectPublic, hasActiveGrant {
+                autoConnectPublic = false
+                link = nil
+                startPublic()
+            } else {
+                autoConnectPublic = false
+                link = url
+                message = hasActiveGrant ? "本机网页已就绪；可点击“启用公网远控”生成公网地址" : "本机网页已就绪；请先在左侧导入并激活好友配置以启用公网远控"
+            }
         } else if event["kind"] as? String == "host-request", let id = event["id"] as? String,
                   let action = event["action"] as? String {
             let deadline = event["expiresAt"] as? Double ?? 0
-            let result = deadline > Date().timeIntervalSince1970 ? execute(action) : (ok: false, state: [String: Any]())
+            let result = deadline > Date().timeIntervalSince1970 ? execute(action, payload: event["payload"] as? [String: Any] ?? [:]) : (ok: false, state: [String: Any]())
             if let line = try? JSONSerialization.data(withJSONObject: ["id": id, "ok": result.ok, "state": result.state]) {
                 try? gatewayInput?.write(contentsOf: line + Data([10]))
             }
         }
     }
 
-    private func execute(_ action: String) -> (ok: Bool, state: [String: Any]) {
+    private func execute(_ action: String, payload: [String: Any] = [:]) -> (ok: Bool, state: [String: Any]) {
         let m = ConsoleModel.shared
         let bound = m.deviceID == selectedDevice
         var allowed: [String] = []
@@ -171,6 +219,9 @@ final class RemoteControlModel: ObservableObject {
             if m.playing && m.paused && m.canPlay { allowed.append("resume") }
             if m.canRestart { allowed.append("restart") }
             if m.canRestore { allowed.append("restore") }
+            if m.canSeek { allowed.append("seek") }
+            if !m.busy { allowed += ["bundled", "campus", "refresh", "dismissPending", "import"] }
+            if m.canEditSettings { allowed.append("setting") }
         }
         var ok = action == "snapshot"
         if allowed.contains(action) {
@@ -181,12 +232,107 @@ final class RemoteControlModel: ObservableObject {
             case "pause": m.pause()
             case "restart": m.restart()
             case "restore": m.restore()
+            case "seek":
+                guard let seconds = payload["seconds"] as? Double, seconds.isFinite,
+                      seconds >= 0, seconds <= m.totalDuration else { return (false, [:]) }
+                m.seek(to: seconds)
+            case "setting": ok = applyRemoteSetting(payload, model: m)
+            case "bundled": m.loadBundledTrack()
+            case "campus": m.applyCampusRunPreset()
+            case "refresh": m.refresh()
+            case "dismissPending": m.dismissPending()
+            case "import":
+                guard let name = payload["name"] as? String, let encoded = payload["data"] as? String,
+                      let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= 4 * 1024 * 1024,
+                      ["gpx", "xml", "kml", "kmz"].contains(URL(fileURLWithPath: name).pathExtension.lowercased()) else { return (false, [:]) }
+                do {
+                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("AConsole-WebTracks/" + UUID().uuidString)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    let file = folder.appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent)
+                    try data.write(to: file, options: .atomic)
+                    m.loadLocalTrack(file)
+                    ok = m.importError == nil
+                } catch { ok = false }
             default: ok = false
             }
         }
         return (ok, ["route": m.route?.name ?? "", "status": bound ? m.status : "Mac 已切换设备，请停止并重新启动远控",
                      "elapsed": m.elapsed, "duration": m.totalDuration, "meters": m.simulatedMeters,
-                     "totalMeters": m.totalMeters, "allowed": allowed, "paused": m.paused])
+                     "totalMeters": m.totalMeters, "allowed": allowed, "paused": m.paused,
+                     "playing": m.playing, "busy": m.busy, "bound": bound,
+                     "device": m.devices.first(where: { $0.id == selectedDevice })?.name ?? "iPhone",
+                     "deviceDetail": m.devices.first(where: { $0.id == selectedDevice })?.version ?? "",
+                     "pointIndex": m.pointIndex ?? 0, "pointCount": m.timeline.count,
+                     "currentLap": m.currentLap, "totalLaps": m.timelineLaps, "showsLap": m.showsLap,
+                     "previewIndex": m.previewIndex ?? 0,
+                     "preview": remotePreview(m),
+                     "pending": m.pendingID.map { String($0.suffix(5)) } ?? "",
+                     "error": m.error ?? m.importError ?? m.route?.timingIssue ?? "",
+                     "settings": ["trackSource": m.trackSource.rawValue, "coordinateSystem": m.coordinateSystem.rawValue,
+                                  "reportAlignment": m.reportAlignment.rawValue, "east": m.calibration.eastMeters,
+                                  "north": m.calibration.northMeters, "pace": m.paceInput,
+                                  "centerline": m.useCenterline, "hasLoop": m.loop != nil,
+                                  "loopDetail": m.loop.map { "由 \($0.sourceLaps) 圈拟合 · 每圈约 \(Int($0.meters.rounded())) 米" } ?? "",
+                                  "lengthMode": m.lengthMode.rawValue, "laps": m.lapsInput,
+                                  "kilometers": m.targetKilometers, "canEdit": m.canEditSettings,
+                                  "hasPace": m.route?.untimedSegments != nil]])
+    }
+
+    private func applyRemoteSetting(_ payload: [String: Any], model m: ConsoleModel) -> Bool {
+        guard let key = payload["key"] as? String else { return false }
+        // Match the desktop's individual controls, including edits allowed while paused.
+        if m.busy && !["pace", "laps"].contains(key) { return false }
+        switch key {
+        case "coordinateSystem":
+            guard m.trackSource != .bundled, let raw = payload["value"] as? String,
+                  let value = CoordinateSystem(rawValue: raw) else { return false }
+            m.setCoordinateSystem(value)
+        case "reportAlignment":
+            guard let raw = payload["value"] as? String, let value = ReportAlignment(rawValue: raw) else { return false }
+            m.setReportAlignment(value)
+        case "lengthMode":
+            guard let raw = payload["value"] as? String, let value = LengthMode(rawValue: raw) else { return false }
+            m.setLengthMode(value)
+        case "centerline":
+            guard m.loop != nil, let value = payload["value"] as? Bool else { return false }
+            m.setCenterline(value)
+        case "pace":
+            guard m.route?.untimedSegments != nil, let value = payload["value"] as? String, ReplayPace.parse(value) != nil else { return false }
+            m.setPace(value)
+        case "laps", "kilometers", "east", "north":
+            guard let value = payload["value"] as? Double, value.isFinite else { return false }
+            switch key {
+            case "laps":
+                guard (1...99).contains(value), value.rounded() == value else { return false }
+                m.setLaps(String(Int(value)))
+            case "kilometers":
+                guard (0.001...1000).contains(value) else { return false }
+                m.setTargetKilometers(String(value))
+            case "east", "north":
+                guard abs(value) <= 100000 else { return false }
+                m.setCalibration(eastMeters: key == "east" ? value : m.calibration.eastMeters,
+                                 northMeters: key == "north" ? value : m.calibration.northMeters)
+            default: return false
+            }
+        default: return false
+        }
+        return true
+    }
+
+    private func remotePreview(_ m: ConsoleModel) -> [[Double]] {
+        guard let points = m.route?.points, !points.isEmpty else { return [] }
+        // Bound polling payloads for large tracks; retain indices for locating the live marker.
+        let step = max(1, Int(ceil(Double(points.count) / 1200)))
+        var indices = Array(stride(from: 0, to: points.count, by: step))
+        if indices.last != points.count - 1 { indices.append(points.count - 1) }
+        let boundaries = m.route?.segmentStarts.sorted() ?? []
+        var boundary = 0
+        return indices.enumerated().map { position, index in
+            let previous = position > 0 ? indices[position - 1] : -1
+            while boundary < boundaries.count && boundaries[boundary] <= previous { boundary += 1 }
+            let separated = boundary < boundaries.count && boundaries[boundary] <= index
+            return [points[index].longitude, points[index].latitude, Double(index), separated ? 1 : 0]
+        }
     }
 
     func startPublic() {
@@ -213,7 +359,7 @@ final class RemoteControlModel: ObservableObject {
                 configurePublic(config)
                 let process = Process()
                 process.executableURL = executable
-                process.arguments = ["tunnel", "--no-autoupdate", "run", "--token-file", tokenFile.path]
+                process.arguments = ["tunnel", "--no-autoupdate", "--protocol", "http2", "run", "--token-file", tokenFile.path]
                 process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
                 try process.run(); tunnel = process; publicRunning = true; presentPairing()
                 process.terminationHandler = { [weak self] _ in
@@ -288,10 +434,7 @@ final class RemoteControlModel: ObservableObject {
         while let sheet = parent.attachedSheet { parent = sheet }
         let request = pairingQueue[0], current = generation
         guard let id = request["id"] as? String, let name = request["name"] as? String, let code = request["code"] as? String else { return }
-        let alert = NSAlert()
-        alert.messageText = "允许此浏览器控制 iPhone？"
-        alert.informativeText = "浏览器名称：\(name)\n配对码：\(code)\n请与随身设备上的配对码核对。允许后记住此浏览器 30 天，可在配置面板随时撤销。名称由请求方填写，不代表身份认证。"
-        alert.addButton(withTitle: "允许此浏览器"); alert.addButton(withTitle: "拒绝")
+        let alert = ConsolePairingAlert(name: name, code: code)
         pairingAlert = alert; pairingAlertID = id
         NSApp.activate(ignoringOtherApps: true)
         alert.beginSheetModal(for: parent) { [weak self] result in
@@ -304,9 +447,11 @@ final class RemoteControlModel: ObservableObject {
         }
     }
     var displayLink: String {
+        if publicConnecting && !publicRunning { return "正在连接公网隧道…" }
         guard let link, var url = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return "" }
         url.fragment = nil
-        return url.string ?? ""
+        let raw = url.string ?? ""
+        return publicRunning ? raw : "仅本机：\(raw)"
     }
     var qrImage: NSImage? {
         guard publicRunning, let link else { return nil }
@@ -318,8 +463,19 @@ final class RemoteControlModel: ObservableObject {
     }
     func generateLink() {
         if running {
-            message = link == nil ? "控制链接正在生成" : (publicRunning ? "公网控制链接已生成" : "本机控制链接已生成；其他设备需启用公网远控")
-        } else { start() }
+            if publicRunning {
+                message = "公网控制链接已生成"
+            } else if publicConnecting {
+                message = "公网隧道正在连接，请稍候"
+            } else if hasActiveGrant {
+                startPublic()
+            } else {
+                message = "本机控制链接已生成；请先在左侧导入并激活好友配置以启用公网远控"
+            }
+        } else {
+            autoConnectPublic = true
+            start()
+        }
     }
     func copyLink() {
         guard let link else { return }
@@ -330,6 +486,8 @@ final class RemoteControlModel: ObservableObject {
     func openPage() { if let link { NSWorkspace.shared.open(link) } }
     func stop() {
         generation = UUID()
+        starting = false
+        autoConnectPublic = false
         stopPublic()
         localLink = nil
         try? gatewayInput?.close(); gatewayInput = nil
