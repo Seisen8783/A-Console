@@ -6,7 +6,7 @@
 
 ## macOS 远控开发预览
 
-2.0.61 在 macOS 26 及以上为顶部两个导航 Tab 使用系统 Liquid Glass 效果，其他界面维持原有样式。应用已安装并启动。DMG 正在打包，GitHub 和 Gitee 发布状态稍后更新。
+2.0.61 在 macOS 26 及以上为顶部两个导航 Tab 使用系统 Liquid Glass 效果，其他界面维持原有样式。应用已安装并启动，DMG 已生成，GitHub 附件上传进行中。DMG 超过 Gitee 的 100 MB 单文件限制，无法同步二进制。
 
 2.0.60 重新设计 macOS 主窗口，加入浅色、深色与纯黑外观、阿里巴巴普惠体 3.0、进阶数据折叠区及原生配对小窗口；移除校园跑模式入口和液态玻璃效果。应用已在本机安装，DMG 校验通过。[GitHub 2.0.60 DMG 下载](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg) · [SHA-256](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.60/A-Console-2.0.60-macOS.dmg.sha256)。Gitee 二进制镜像受 100 MB 单文件限制未完成。
 
