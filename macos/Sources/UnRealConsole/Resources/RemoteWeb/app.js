@@ -38,13 +38,18 @@ function updateAvailability(){
 }
 function renderPreview(s){
  const raw=s.preview||[];$('empty-route').hidden=raw.length>0;
- if(!raw.length){$('route-path').setAttribute('d','');$('route-dot').setAttribute('visibility','hidden');return;}
+ if(!raw.length){$('route-path').setAttribute('d','');for(const id of ['route-dot','route-start','route-direction'])$(id).setAttribute('visibility','hidden');return;}
  const cosine=Math.cos(raw[0][1]*Math.PI/180),xs=raw.map(p=>p[0]*cosine),ys=raw.map(p=>-p[1]);
  const xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys),scale=Math.min(880/Math.max(xmax-xmin,1e-9),530/Math.max(ymax-ymin,1e-9));
  const points=raw.map((p,i)=>[500+(xs[i]-(xmin+xmax)/2)*scale,325+(ys[i]-(ymin+ymax)/2)*scale]);
  $('route-path').setAttribute('d',points.map((p,i)=>(!i||raw[i][3]?'M':'L')+p[0].toFixed(2)+','+p[1].toFixed(2)).join(' '));
  let nearest=0;for(let i=1;i<raw.length;i++)if(Math.abs(raw[i][2]-s.previewIndex)<Math.abs(raw[nearest][2]-s.previewIndex))nearest=i;
  $('route-dot').setAttribute('cx',points[nearest][0]);$('route-dot').setAttribute('cy',points[nearest][1]);$('route-dot').setAttribute('visibility','visible');
+ $('route-start').setAttribute('transform',`translate(${points[0][0]},${points[0][1]})`);$('route-start').setAttribute('visibility','visible');
+ const ahead=Math.min(nearest+8,points.length-1),before=Math.max(ahead-1,0),a=points[before],b=points[ahead];
+ const direction=$('route-direction'),valid=!raw[ahead][3]&&Math.hypot(b[0]-a[0],b[1]-a[1])>0.1;
+ direction.setAttribute('visibility',valid?'visible':'hidden');
+ if(valid)direction.setAttribute('transform',`translate(${b[0]},${b[1]}) rotate(${Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI})`);
 }
 function renderState(s){
  latest=s;$('route').textContent=s.route||'未选择轨迹';$('status').textContent=s.status||'—';

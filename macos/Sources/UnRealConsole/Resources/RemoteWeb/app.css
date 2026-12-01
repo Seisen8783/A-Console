@@ -9,3 +9,5 @@
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 @media(min-width:1200px) and (min-height:600px){.layout{height:calc(100dvh - 68px);min-height:0}.sidebar,.phone,.workspace{min-height:0}.sidebar{overflow:auto}.workspace{gap:16px}.route-stage{min-height:180px}.phone-frame{max-width:min(244px,calc((100dvh - 320px)*9/19.5))}.phone{gap:12px}.phone-preview{overflow:hidden}}
 .phone-frame{aspect-ratio:9/19.5}
+#route-start circle{fill:var(--bg);stroke:var(--accent);stroke-width:3}#route-start text{font:18px PuHui,sans-serif;fill:var(--text);paint-order:stroke;stroke:var(--surface);stroke-width:7px;stroke-linejoin:round}#route-direction{fill:none;stroke:var(--accent);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+#route-path{vector-effect:non-scaling-stroke;stroke-width:2.5}#route-start text{font-size:28px}#route-direction{vector-effect:non-scaling-stroke;stroke-width:2}
