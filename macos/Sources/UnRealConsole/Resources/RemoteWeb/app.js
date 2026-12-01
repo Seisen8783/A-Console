@@ -1,5 +1,13 @@
 'use strict';
 const $=id=>document.getElementById(id);
+const systemAppearance=matchMedia('(prefers-color-scheme: dark)');
+let appearance='system';
+try{appearance=localStorage.getItem('ac-appearance')||'system';}catch{}
+if(!['system','light','dark','black'].includes(appearance))appearance='system';
+function applyAppearance(){document.documentElement.dataset.theme=appearance==='system'?(systemAppearance.matches?'dark':'light'):appearance;}
+$('appearance').value=appearance;
+$('appearance').onchange=()=>{appearance=$('appearance').value;try{localStorage.setItem('ac-appearance',appearance);}catch{}applyAppearance();};
+systemAppearance.addEventListener('change',applyAppearance);applyAppearance();
 const fragment=location.hash.slice(1);if(fragment)sessionStorage.setItem('ac-token',fragment);history.replaceState(null,'',location.pathname);
 const token=sessionStorage.getItem('ac-token')||'',clientId=sessionStorage.getItem('ac-client')||crypto.randomUUID();
 sessionStorage.setItem('ac-client',clientId);
@@ -15,6 +23,7 @@ async function action(path,body){
 }
 const clock=seconds=>{const n=Math.max(0,Math.floor(seconds||0));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');};
 function updateAvailability(){
+ document.body.dataset.online=String(online);
  const s=latest||{},allowed=online&&!acting?s.allowed||[]:[];
  for(const b of document.querySelectorAll('[data-action]')){b.disabled=!allowed.includes(b.dataset.action);if(['start','pause','resume'].includes(b.dataset.action))b.hidden=!s.playing?b.dataset.action!=='start':b.dataset.action!==(s.paused?'resume':'pause');}
  $('progress').disabled=!allowed.includes('seek');
@@ -39,6 +48,10 @@ function renderPreview(s){
 }
 function renderState(s){
  latest=s;$('route').textContent=s.route||'未选择轨迹';$('status').textContent=s.status||'—';
+ $('metric-distance').textContent=(s.meters||0).toFixed(1)+' m';
+ $('metric-pace').textContent=s.settings?.hasPace&&s.settings?.pace?s.settings.pace+' /km':'—';
+ $('metric-duration').textContent=clock(s.duration);
+ $('metric-points').textContent=(s.pointIndex||0)+' / '+(s.pointCount||0);
  $('device').textContent=s.device||'iPhone';$('phone-title').textContent=s.device||'iPhone';$('device-detail').textContent=s.deviceDetail?'iOS '+s.deviceDetail+' · USB 连接':'';
  $('distance').textContent=`${(s.meters||0).toFixed(1)} / ${(s.totalMeters||0).toFixed(1)} 米`;
  if(!scrubbing){$('progress').max=Math.max(s.duration||0,.1);$('progress').value=s.elapsed||0;$('time').textContent=clock(s.elapsed)+' / '+clock(s.duration);}
@@ -54,8 +67,8 @@ function renderState(s){
 }
 async function state(){if(!authenticated)return;const sequence=++stateSequence;try{const s=await api('/api/state');if(sequence!==stateSequence||!authenticated)return;online=true;renderState(s);if(!acting)$('notice').textContent=lastError||'Mac 已连接';}catch(e){if(sequence!==stateSequence)return;online=false;$('notice').textContent=e.message;updateAvailability();}}
 let videoCtrl=null,videoDecoder=null,videoStream='',videoBytes=0,videoAcked=0,videoRetry=0,videoDrawn=0,videoLast=performance.now(),videoRotation=0,videoNeedsKey=false;
-function stopVideo(){const old=videoCtrl;videoCtrl=null;if(old)old.abort();if(videoDecoder&&videoDecoder.state!=='closed')videoDecoder.close();videoDecoder=null;videoStream='';videoBytes=0;videoAcked=0;videoNeedsKey=false;$('video').hidden=true;$('screen').hidden=false;}
-async function snapshot(){const d=await api('/api/screen');if(d.jpeg&&d.geometry){geometry=d.geometry;updateAvailability();$('screen').src='data:image/jpeg;base64,'+d.jpeg;}}
+function stopVideo(){const old=videoCtrl;videoCtrl=null;if(old)old.abort();if(videoDecoder&&videoDecoder.state!=='closed')videoDecoder.close();videoDecoder=null;videoStream='';videoBytes=0;videoAcked=0;videoNeedsKey=false;$('video').hidden=true;$('screen').hidden=!$('screen').hasAttribute('src');}
+async function snapshot(){const d=await api('/api/screen');if(d.jpeg&&d.geometry){geometry=d.geometry;updateAvailability();$('screen').src='data:image/jpeg;base64,'+d.jpeg;$('screen').hidden=false;}}
 async function screen(){
  try{
   if(!authenticated||!$('watch').checked||document.visibilityState!=='visible'){stopVideo();return;}
@@ -154,7 +167,7 @@ $('track-file').onchange=async()=>{
  }catch(e){lastError=e.message;$('notice').textContent=lastError;}finally{$('track-file').value='';}
 };
 document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>action('/api/replay',{action:b.dataset.action}));
-function showPairing(){stopVideo();authenticated=false;online=false;geometry=null;latest=null;pointer=null;updateAvailability();$('screen').removeAttribute('src');$('pairing').hidden=false;$('controls').hidden=true;$('pair-button').disabled=false;}
+function showPairing(){stopVideo();authenticated=false;online=false;geometry=null;latest=null;pointer=null;updateAvailability();$('screen').removeAttribute('src');$('screen').hidden=true;$('pairing').hidden=false;$('controls').hidden=true;$('pair-button').disabled=false;}
 function showControls(){authenticated=true;$('pairing').hidden=true;$('controls').hidden=false;state();}
 function b64(data){return btoa(String.fromCharCode(...new Uint8Array(data))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');}
 async function browserKeys(){
