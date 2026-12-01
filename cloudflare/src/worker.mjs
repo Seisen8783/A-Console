@@ -6,7 +6,7 @@ import {
   digest,
   verifyDevice,
 } from "./crypto.mjs";
-import { provision, revokeResources } from "./provision.mjs";
+import { provision, revokeResources, deleteResources, list } from "./provision.mjs";
 import { GrantStore } from "./grants.mjs";
 import {
   adminStore,
@@ -75,20 +75,116 @@ async function grant(env, id, op, b = {}) {
   if (!r.ok) throw Error("Unauthorized");
   return r.json();
 }
+const IDLE_TIMEOUT = 30 * 24 * 60 * 60 * 1000;
+const RETRY_DELAY = 60 * 60 * 1000;
+
+async function device(env, key, op, body) {
+  const fingerprint = await digest(key.x + "." + key.y);
+  const target = env.GRANTS.get(env.GRANTS.idFromName("device-" + fingerprint));
+  const result = await target.fetch("https://internal/" + op, {
+    method: "POST", body: JSON.stringify(body),
+  });
+  if (!result.ok) throw Error("Device binding rejected");
+  return result.json();
+}
+
 export class FriendGrant {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
     this.logic = new GrantStore(ctx.storage);
     this.provisioning = null;
+    this.queue = Promise.resolve();
   }
-  async fetch(request) {
+  exclusive(action) {
+    const result = this.queue.then(action);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+  fetch(request) { return this.exclusive(() => this.handle(request)); }
+  alarm() { return this.exclusive(() => this.expire()); }
+  async arm() {
+    const resources = await this.ctx.storage.get("resources");
+    if (!resources?.tunnelId && !resources?.dnsId) return;
+    if (!resources.dnsHost) {
+      const g = await this.logic.execute("inspect", {});
+      resources.dnsHost = `mac-${g.id}.${this.env.REMOTE_ZONE_DOMAIN}`;
+      await this.ctx.storage.put("resources", resources);
+    }
+    if (!(await this.ctx.storage.get("lifecycle"))) {
+      const now = Date.now();
+      await this.ctx.storage.put("lifecycle", { createdAt: now, lastVisitedAt: now, state: "active" });
+      await this.ctx.storage.setAlarm(now + IDLE_TIMEOUT);
+    }
+    if (await this.ctx.storage.getAlarm() === null) {
+      const life = await this.ctx.storage.get("lifecycle");
+      if (life.state !== "expired") await this.ctx.storage.setAlarm(life.lastVisitedAt + IDLE_TIMEOUT);
+    }
+  }
+  async expire() {
+    const life = await this.ctx.storage.get("lifecycle");
+    if (!life || life.state === "expired") return;
+    const deadline = life.lastVisitedAt + IDLE_TIMEOUT;
+    if (life.state === "active" && Date.now() < deadline) {
+      await this.ctx.storage.setAlarm(deadline);
+      return;
+    }
+    // Persist the terminal transition before external calls. Refreshes cannot recreate resources.
+    life.state = "cleaning";
+    await this.ctx.storage.put("lifecycle", life);
+    await this.ctx.storage.setAlarm(Date.now() + RETRY_DELAY);
+    await deleteResources(this.env, (await this.ctx.storage.get("resources")) || {});
+    await this.ctx.storage.delete("resources");
+    await this.ctx.storage.put("lifecycle", { ...life, state: "expired", expiredAt: Date.now() });
+    await this.ctx.storage.deleteAlarm();
+  }
+  async handle(request) {
     try {
       const op = new URL(request.url).pathname.slice(1),
         b = await request.json();
       if (op.startsWith("admin-"))
         return response(await adminStore(this.ctx.storage, op, b));
+      if (op === "device-bind") {
+        const record = await this.ctx.storage.get("device");
+        if (record) {
+          await grant(this.env, record.grantId, "verify-bound", { publicKey: b.publicKey });
+          // Validate/consume new invitations too; retries must never transfer another Mac's grant.
+          return response(await grant(this.env, b.grantId, "reuse", { ...b, canonicalId: record.grantId }));
+        }
+        const bound = await grant(this.env, b.grantId, "bind", b);
+        await this.ctx.storage.put("device", { grantId: bound.id });
+        return response(bound);
+      }
+      if (op === "device-register") {
+        const record = await this.ctx.storage.get("device");
+        if (record && record.grantId !== b.grantId) throw Error("Another address already bound");
+        if (!record) await this.ctx.storage.put("device", { grantId: b.grantId });
+        return response({ ok: true });
+      }
+      if (op === "arm-expiry") { await this.arm(); return response({ ok: true }); }
+      if (op === "visit") {
+        await this.arm();
+        const resources = await this.ctx.storage.get("resources");
+        if (!resources || resources.dnsHost !== b.host) throw Error("Unknown hostname");
+        if ((await this.logic.execute("inspect", {})).state !== "bound") throw Error("Revoked");
+        await this.arm();
+        const life = await this.ctx.storage.get("lifecycle");
+        if (life.state !== "active") return response({ error: "Address expired" }, 410);
+        if (Date.now() >= life.lastVisitedAt + IDLE_TIMEOUT) {
+          await this.expire();
+          return response({ error: "Address expired" }, 410);
+        }
+        life.lastVisitedAt = Date.now();
+        await this.ctx.storage.put("lifecycle", life);
+        await this.ctx.storage.setAlarm(life.lastVisitedAt + IDLE_TIMEOUT);
+        return response({ ok: true });
+      }
       if (op === "runtime") {
+        const life = await this.ctx.storage.get("lifecycle");
+        if (life && (life.state !== "active" || Date.now() >= life.lastVisitedAt + IDLE_TIMEOUT)) {
+          await this.expire();
+          return response({ error: "Address expired after 30 days without visits" }, 410);
+        }
         const g = await this.logic.execute("prove", b);
         if (this.provisioning)
           return response({ error: "Provisioning busy" }, 409);
@@ -97,7 +193,10 @@ export class FriendGrant {
           g,
           b.port,
           (await this.ctx.storage.get("resources")) || {},
-          (r) => this.ctx.storage.put("resources", r),
+          async (r) => {
+            await this.ctx.storage.put("resources", r);
+            await this.arm();
+          },
         );
         try {
           const runtime = await this.provisioning;
@@ -138,12 +237,34 @@ const page = (html) =>
     },
   });
 export default {
+  async scheduled(_event, env, ctx) {
+    // Discover old resources without resetting their idle clock. First upgrade grants a 30-day grace period.
+    ctx.waitUntil((async () => {
+      const tunnels = await list(env, `accounts/${env.CF_ACCOUNT_ID}/cfd_tunnel?is_deleted=false`, fetch);
+      for (const tunnel of tunnels) {
+        const id = tunnel.name?.startsWith("ac-") ? tunnel.name.slice(3) : "";
+        if (validID(id)) await grant(env, id, "arm-expiry");
+      }
+    })());
+  },
   async fetch(request, env) {
     try {
       const u = new URL(request.url),
         path = u.pathname;
       if (u.protocol !== "https:")
         return response({ error: "HTTPS required" }, 400);
+      if (env.REMOTE_ZONE_DOMAIN && u.hostname.endsWith("." + env.REMOTE_ZONE_DOMAIN)) {
+        const id = u.hostname.slice(4, -(env.REMOTE_ZONE_DOMAIN.length + 1));
+        if (u.port || !u.hostname.startsWith("mac-") || !validID(id))
+          return response({ error: "Host rejected" }, 403);
+        const target = env.GRANTS.get(env.GRANTS.idFromName(id));
+        const visited = await target.fetch("https://internal/visit", {
+          method: "POST", body: JSON.stringify({ host: u.hostname }),
+        });
+        if (!visited.ok) return response({ error: "Address unavailable or expired" }, visited.status);
+        // A zone Route's same-zone fetch bypasses this Worker and reaches the Tunnel origin.
+        return fetch(request);
+      }
       if (env.SERVICE_ORIGIN !== u.origin)
         return response({ error: "Host rejected" }, 403);
       if (
@@ -168,6 +289,11 @@ export default {
       }
       if (path === "/v1/refresh" && request.method === "POST") {
         const b = await body(request);
+        const { key } = await grant(env, b.grantId, "bound-key");
+        // Existing grants are enrolled before provisioning; the registry never switches addresses.
+        // A signed challenge proves ownership before this entry point is reached by normal clients.
+        await grant(env, b.grantId, "verify-runtime", b);
+        await device(env, key, "device-register", { grantId: b.grantId });
         return response(await grant(env, b.grantId, "runtime", b));
       }
       if (path === "/v2/activate" && request.method === "POST") {
@@ -185,7 +311,8 @@ export default {
         )
           throw Error("Invalid Mac proof");
         return response(
-          await grant(env, invite.id, "bind", {
+          await device(env, b.publicKey, "device-bind", {
+            grantId: invite.id,
             email: invite.email,
             secret: invite.secret,
             publicKey: b.publicKey,

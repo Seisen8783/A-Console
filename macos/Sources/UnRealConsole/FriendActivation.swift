@@ -24,29 +24,55 @@ final class FriendActivation: ObservableObject {
         let expires: Date
     }
     private var pending: Pending?
+    @Published private(set) var publicAddresses: [String: URL] = [:]
     private struct Grant: Codable {
         let id: String
         let origin: URL
+        var publicOrigin: URL? = nil
     }
     private func random() -> String { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).urlBase64 } }
     private func account(_ invitation: FriendInvitation) -> String {
         "grant-" + SHA256.hash(data: Data(invitation.sealedInvitation.utf8)).map { String(format: "%02x", $0) }.joined()
     }
+    private func originAccount(_ invitation: FriendInvitation) -> String {
+        var parts = URLComponents(url: invitation.enrollmentURL, resolvingAgainstBaseURL: false)!
+        parts.path = ""; parts.query = nil; parts.fragment = nil
+        return "bound-service-" + SHA256.hash(data: Data(parts.url!.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    private func loadGrant(_ invitation: FriendInvitation) async throws -> Grant? {
+        for name in [originAccount(invitation), account(invitation)] {
+            if let data = try await DeviceIdentityVault.shared.load(name) {
+                return try JSONDecoder().decode(Grant.self, from: data)
+            }
+        }
+        return nil
+    }
+    private func saveGrant(_ grant: Grant, _ invitation: FriendInvitation) async throws {
+        let data = try JSONEncoder().encode(grant)
+        // The service binding survives deleting/reimporting a profile.
+        try await DeviceIdentityVault.shared.save(originAccount(invitation), data)
+        try await DeviceIdentityVault.shared.save(account(invitation), data)
+        knownGrants.insert(originAccount(invitation)); knownGrants.insert(account(invitation))
+        if let address = grant.publicOrigin { publicAddresses[originAccount(invitation)] = address }
+    }
+    func publicAddress(for invitation: FriendInvitation?) -> URL? {
+        guard let invitation else { return nil }
+        return publicAddresses[originAccount(invitation)]
+    }
     func cancel() { pending = nil; status = "未激活" }
-    func hasGrant(_ invitation: FriendInvitation) -> Bool { knownGrants.contains(account(invitation)) }
+    func hasGrant(_ invitation: FriendInvitation) -> Bool { knownGrants.contains(originAccount(invitation)) || knownGrants.contains(account(invitation)) }
     func refresh(_ invitation: FriendInvitation?) async {
         guard let invitation else { return }
         if !hasGrant(invitation) { status = "正在读取本机授权" }
         do {
-            if let data = try await DeviceIdentityVault.shared.load(account(invitation)),
-               (try? JSONDecoder().decode(Grant.self, from: data)) != nil {
-                knownGrants.insert(account(invitation))
-                status = "已绑定此 Mac"
+            if let grant = try await loadGrant(invitation) {
+                try await saveGrant(grant, invitation)
+                status = "已绑定此 Mac，公网地址仅申请一次"
             }
         } catch { status = "旧版授权尚未迁移，原记录已保留" }
     }
     func begin(_ invitation: FriendInvitation) {
-        guard !activating else { return }
+        guard !activating, !hasGrant(invitation) else { return }
         activating = true; status = "正在验证本机身份并激活"
         Task {
             defer { activating = false }
@@ -71,8 +97,8 @@ final class FriendActivation: ObservableObject {
                       let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let id = result["id"] as? String, UUID(uuidString: id) != nil,
                       result["state"] as? String == "bound" else { throw ProfileError.invalid }
-                try await DeviceIdentityVault.shared.save(account(invitation), JSONEncoder().encode(Grant(id: id, origin: base)))
-                knownGrants.insert(account(invitation)); status = "已绑定此 Mac，无需邮箱验证码"
+                try await saveGrant(Grant(id: id, origin: base), invitation)
+                 status = "已绑定此 Mac，无需邮箱验证码"
             } catch { status = "激活未完成，请检查邀请有效期、是否已绑定其他 Mac，以及网络连接" }
         }
     }
@@ -106,8 +132,7 @@ final class FriendActivation: ObservableObject {
                       data.count < 16384,
                       let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       result["id"] as? String == id, result["state"] as? String == "bound" else { throw ProfileError.invalid }
-                try await DeviceIdentityVault.shared.save(account(p.invitation), JSONEncoder().encode(Grant(id: id, origin: base)))
-                knownGrants.insert(account(p.invitation))
+                try await saveGrant(Grant(id: id, origin: base), p.invitation)
                 status = "已绑定此 Mac；公网连接待配置"
             } catch { status = "激活未完成。请确认网络、受邀邮箱与服务端授权状态" }
         }
@@ -136,8 +161,7 @@ struct RemoteRuntimeConfiguration: Decodable {
 
 extension FriendActivation {
     func runtime(for invitation: FriendInvitation, port: Int) async throws -> RemoteRuntimeConfiguration {
-        guard let stored = try await DeviceIdentityVault.shared.load(account(invitation)) else { throw ProfileError.invalid }
-        let grant = try JSONDecoder().decode(Grant.self, from: stored)
+        guard var grant = try await loadGrant(invitation) else { throw ProfileError.invalid }
         let identity = try await DeviceIdentityVault.shared.identity()
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -159,6 +183,9 @@ extension FriendActivation {
             "signature": identity.sign("\(grant.id).\(nonce)"), "port": port])
         let config = try JSONDecoder().decode(RemoteRuntimeConfiguration.self, from: data)
         try config.validate()
+        guard grant.publicOrigin == nil || grant.publicOrigin == config.publicOrigin else { throw ProfileError.invalid }
+        grant.publicOrigin = config.publicOrigin
+        try await saveGrant(grant, invitation)
         return config
     }
 }

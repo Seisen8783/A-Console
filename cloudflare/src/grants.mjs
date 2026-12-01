@@ -34,6 +34,24 @@ export class GrantStore {
         if (g.state !== "bound") throw Error("Not bound");
         return { key: g.key };
       }
+      if (op === "verify-bound") {
+        if (g.state !== "bound" || g.key.x !== b.publicKey?.x || g.key.y !== b.publicKey?.y)
+          throw Error("Another Mac owns this grant");
+        return { id: g.id, state: g.state };
+      }
+      if (op === "reuse") {
+        if (g.state === "merged" || g.state === "bound") {
+          if (g.key.x !== b.publicKey?.x || g.key.y !== b.publicKey?.y ||
+              (g.canonicalId || g.id) !== b.canonicalId) throw Error("Binding conflict");
+        } else {
+          if (g.state !== "issued" || g.expires <= now || g.email !== b.email ||
+              g.secretHash !== await digest(b.secret)) throw Error("Invalid invitation");
+          g.state = "merged"; g.key = b.publicKey; g.canonicalId = b.canonicalId;
+          delete g.secretHash; delete g.pending;
+          await tx.put("grant", g);
+        }
+        return { id: b.canonicalId, state: "bound", reused: true };
+      }
       if (op === "bind") {
         if (g.state === "bound") {
           if (g.key.x !== b.publicKey.x || g.key.y !== b.publicKey.y)
@@ -127,7 +145,7 @@ export class GrantStore {
         await tx.put("grant", g);
         return { nonce };
       }
-      if (op === "prove") {
+      if (op === "prove" || op === "verify-runtime") {
         const c = g.challenge;
         if (
           !c ||
@@ -136,6 +154,7 @@ export class GrantStore {
           !(await verifyDevice(g.key, `${g.id}.${b.nonce}`, b.signature))
         )
           throw Error("Unauthorized");
+        if (op === "verify-runtime") return { ok: true };
         g.usedChallenge = c.requestId;
         delete g.challenge;
         await tx.put("grant", g);

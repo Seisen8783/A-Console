@@ -12,6 +12,10 @@ class Storage {
     this.tail = job.catch(() => {});
     return job;
   }
+  async delete(k) { this.data.delete(k); }
+  async setAlarm(time) { this.alarm = time; }
+  async getAlarm() { return this.alarm ?? null; }
+  async deleteAlarm() { this.alarm = null; }
   async get(k) {
     return structuredClone(this.data.get(k));
   }
@@ -19,6 +23,7 @@ class Storage {
     this.data.set(k, structuredClone(v));
   }
 }
+const IDLE_TIMEOUT = 30 * 86400000;
 const enc = new TextEncoder();
 async function setup() {
   const signing = await crypto.subtle.generateKey(
@@ -102,6 +107,7 @@ async function setup() {
   globalThis.fetch = async (url, options = {}) => {
     if (url === "https://test.cloudflareaccess.com/cdn-cgi/access/certs")
       return Response.json({ keys: [jwk] });
+    if (url instanceof Request) return new Response("tunnel origin", { status: 200 });
     const u = new URL(url),
       path = u.pathname,
       method = options.method || "GET",
@@ -133,6 +139,8 @@ async function setup() {
       } else result = dns;
     } else if (path.endsWith("/token")) result = "fake-scoped-run-token";
     else if (path.endsWith("/connections") && method === "DELETE") result = {};
+    else if (path.endsWith("/dns_records/dns-id") && method === "DELETE") { dns = []; result = {}; }
+    else if (path.endsWith("/cfd_tunnel/tunnel-id") && method === "DELETE") { tunnel = null; result = {}; }
     else throw Error("Unexpected API call " + method + " " + url);
     return Response.json({ success: true, result });
   };
@@ -157,6 +165,7 @@ async function setup() {
     env,
     call,
     calls,
+    objects,
     restore: () => {
       globalThis.fetch = previous;
     },
@@ -434,4 +443,125 @@ test("no-email administrator ticket and direct Mac activation reject replay and 
   } finally {
     f.restore();
   }
+});
+
+async function bindDevice(f, mac, invitation) {
+  const timestamp = Math.floor(Date.now() / 1000), nonce = random();
+  return f.call("/v2/activate", {
+    invitation: invitation.file.sealedInvitation,
+    publicKey: await crypto.subtle.exportKey("jwk", mac.publicKey), timestamp, nonce,
+    signature: await sign(mac.privateKey, `aconsole.activate.v2.${await digest(invitation.file.sealedInvitation)}.${timestamp}.${nonce}`),
+  });
+}
+async function issue(f) {
+  return (await f.call("/v1/admin/invitations", { email: "friend@example.invalid" }, "owner@example.invalid")).json();
+}
+async function fixture() {
+  const f = await setup();
+  f.mac = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  f.invitation = await issue(f);
+  const bound = await bindDevice(f, f.mac, f.invitation);
+  assert.equal(bound.status, 200);
+  f.id = (await bound.json()).id;
+  f.refresh = async () => {
+    const timestamp = Math.floor(Date.now() / 1000), clientNonce = random();
+    const challenge = await (await f.call("/v1/challenge", {
+      grantId: f.id, timestamp, clientNonce,
+      signature: await sign(f.mac.privateKey, `${f.id}.challenge.${timestamp}.${clientNonce}`),
+    })).json();
+    return f.call("/v1/refresh", { grantId: f.id, nonce: challenge.nonce, port: 49173,
+      signature: await sign(f.mac.privateKey, `${f.id}.${challenge.nonce}`) });
+  };
+  assert.equal((await f.refresh()).status, 200);
+  f.object = f.objects.get(f.id);
+  f.visit = () => worker.fetch(new Request(`https://mac-${f.id}.${f.env.REMOTE_ZONE_DOMAIN}/`), f.env);
+  return f;
+}
+
+test("one hardware identity keeps its first address across invitations and concurrent activations", async () => {
+  const f = await setup();
+  try {
+    const mac = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const invitations = await Promise.all([issue(f), issue(f)]);
+    const replies = await Promise.all(invitations.map(i => bindDevice(f, mac, i)));
+    assert(replies.every(r => r.status === 200));
+    const values = await Promise.all(replies.map(r => r.json()));
+    assert.equal(values[0].id, values[1].id);
+    const other = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    assert.equal((await bindDevice(f, other, invitations[1])).status, 403);
+  } finally { f.restore(); }
+});
+
+test("actual hostname visits extend idle deadline; refreshes and admin reads do not", async () => {
+  const f = await fixture(), originalNow = Date.now;
+  try {
+    const storage = f.object.ctx.storage;
+    const initial = await storage.get("lifecycle");
+    Date.now = () => initial.lastVisitedAt + 10 * 86400000;
+    assert.equal((await f.refresh()).status, 200);
+    assert.equal((await storage.get("lifecycle")).lastVisitedAt, initial.lastVisitedAt);
+    assert.equal((await f.visit()).status, 200);
+    assert.equal(storage.alarm, Date.now() + IDLE_TIMEOUT);
+    await f.object.alarm();
+    assert.equal((await storage.get("lifecycle")).state, "active");
+    assert.equal(f.calls.filter(([m,p]) => m === "DELETE" && !p.endsWith("connections")).length, 0);
+  } finally { Date.now = originalNow; f.restore(); }
+});
+
+test("30-day alarm removes only owned DNS and Tunnel, keeps binding and rejects recreation", async () => {
+  const f = await fixture(), originalNow = Date.now;
+  try {
+    const initial = await f.object.ctx.storage.get("lifecycle");
+    Date.now = () => initial.lastVisitedAt + IDLE_TIMEOUT;
+    // Even when the alarm is delayed, the first visit cannot revive an expired address.
+    assert.equal((await f.visit()).status, 410);
+    assert.equal((await f.object.ctx.storage.get("lifecycle")).state, "expired");
+    const deleted = f.calls.filter(([m]) => m === "DELETE").map(([,p]) => p);
+    assert.deepEqual(deleted, [
+      `/client/v4/zones/${f.env.CF_ZONE_ID}/dns_records/dns-id`,
+      `/client/v4/accounts/${f.env.CF_ACCOUNT_ID}/cfd_tunnel/tunnel-id/connections`,
+      `/client/v4/accounts/${f.env.CF_ACCOUNT_ID}/cfd_tunnel/tunnel-id`,
+    ]);
+    const creates = f.calls.filter(([m]) => m === "POST").length;
+    assert.equal((await f.refresh()).status, 403);
+    assert.equal(f.calls.filter(([m]) => m === "POST").length, creates);
+    await f.object.alarm();
+    assert.equal(f.object.ctx.storage.alarm, null);
+    assert.equal((await f.object.ctx.storage.get("grant")).state, "bound");
+    assert.equal((await bindDevice(f, f.mac, await issue(f))).status, 200);
+    assert.equal(f.calls.filter(([m]) => m === "POST").length, creates);
+  } finally { Date.now = originalNow; f.restore(); }
+});
+
+test("failed cleanup persists terminal state and retries after an hour, including missing resources", async () => {
+  const f = await fixture(), originalNow = Date.now, fetcher = globalThis.fetch;
+  try {
+    const initial = await f.object.ctx.storage.get("lifecycle");
+    Date.now = () => initial.lastVisitedAt + IDLE_TIMEOUT;
+    globalThis.fetch = async () => { throw Error("Cloudflare temporarily unavailable"); };
+    await assert.rejects(f.object.alarm());
+    assert.equal((await f.object.ctx.storage.get("lifecycle")).state, "cleaning");
+    assert.equal(f.object.ctx.storage.alarm, Date.now() + 3600000);
+    // Lost successful-delete response: subsequent 404 is an idempotent success.
+    globalThis.fetch = async () => new Response("not found", { status: 404 });
+    await f.object.alarm();
+    assert.equal((await f.object.ctx.storage.get("lifecycle")).state, "expired");
+    assert.equal(await f.object.ctx.storage.get("resources"), undefined);
+  } finally { Date.now = originalNow; globalThis.fetch = fetcher; f.restore(); }
+});
+
+test("daily migration arms old grants once and never resets their clock", async () => {
+  const f = await fixture();
+  try {
+    const storage = f.object.ctx.storage;
+    await storage.delete("lifecycle"); await storage.deleteAlarm();
+    let job;
+    await worker.scheduled({}, f.env, { waitUntil(p) { job = p; } }); await job;
+    const life = await storage.get("lifecycle");
+    assert.equal(storage.alarm, life.lastVisitedAt + IDLE_TIMEOUT);
+    await worker.scheduled({}, f.env, { waitUntil(p) { job = p; } }); await job;
+    assert.deepEqual(await storage.get("lifecycle"), life);
+    assert.equal((await worker.fetch(new Request(`https://mac-${crypto.randomUUID()}.${f.env.REMOTE_ZONE_DOMAIN}/`), f.env)).status, 403);
+    assert.equal((await worker.fetch(new Request(`https://mac-${f.id}.attacker.invalid/`), f.env)).status, 403);
+  } finally { f.restore(); }
 });
