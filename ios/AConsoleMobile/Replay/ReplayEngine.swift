@@ -57,12 +57,14 @@ public final class ReplayEngine: ObservableObject {
     private var playbackTask: Task<Void, Never>?
     private var lastWrittenPoint: TrackPoint?
     private var lastMatchedAt: ContinuousClock.Instant?
+    private var hasConfirmedWrite = false
 
     public init(session: DeviceSession, pendingStore: any PendingRestoreStoring = UserDefaultsPendingRestoreStore()) {
         self.session = session
         self.pendingStore = pendingStore
         self.pendingRecord = pendingStore.load()
         if pendingRecord != nil {
+            self.hasConfirmedWrite = true
             self.state = .pendingRestore
             self.statusMessage = "检测到上次模拟未正常结束，请先恢复真实定位"
         }
@@ -70,6 +72,16 @@ public final class ReplayEngine: ObservableObject {
 
     public var isPlayingOrPaused: Bool {
         state == .playing || state == .paused || state == .reconnecting
+    }
+
+    public var isActivelyPlaying: Bool {
+        state == .playing || state == .reconnecting
+    }
+
+    public var currentLap: Int {
+        let total = max(1, lapCount ?? 1)
+        guard let route, total > 1 else { return 1 }
+        return ReplayTimeline.lap(at: pointIndex ?? 0, pointsPerLap: route.points.count, totalLaps: total)
     }
 
     public var totalDuration: Double { timeline.last?.offset ?? 0 }
@@ -168,15 +180,30 @@ public final class ReplayEngine: ObservableObject {
     }
 
     public func rebuildTimeline() {
-        pointIndex = nil
-        elapsed = 0
         guard let route, !route.points.isEmpty else {
+            pointIndex = nil
+            elapsed = 0
             setTimeline([])
             return
         }
-        let laps = lengthMode == .kilometers ? 1 : (lapCount ?? 1)
-        setTimeline(ReplayTimeline.build(route, laps: max(1, laps),
-                                         scale: Double(appliedPace) / Double(geometryPace)))
+        let laps = max(1, lengthMode == .kilometers ? 1 : (lapCount ?? 1))
+        let scale = Double(appliedPace) / Double(geometryPace)
+
+        if state == .paused, let idx = pointIndex, timeline.indices.contains(idx) {
+            let history = timeline[0...idx]
+            let updated = ReplayTimeline.build(route, laps: laps, scale: scale, keeping: history)
+            setTimeline(updated.isEmpty ? Array(history) : updated)
+            elapsed = timeline[idx].offset
+            return
+        }
+
+        pointIndex = nil
+        elapsed = 0
+        setTimeline(ReplayTimeline.build(route, laps: laps, scale: scale))
+    }
+
+    public func syncSessionConfiguration(pairingPlist: Data?, configuration: DeviceSession.Configuration) async {
+        await session.updateConfiguration(configuration, pairingPlist: pairingPlist)
     }
 
     public func connect(pairingPlist: Data, configuration: DeviceSession.Configuration) async {
@@ -188,7 +215,11 @@ public final class ReplayEngine: ObservableObject {
             let info = try await session.connect(pairingPlist: pairingPlist)
             state = pendingRecord == nil ? .ready : .pendingRestore
             statusMessage = "已连接 \(info.deviceName) (iOS \(info.productVersion))"
+            AcceptanceLog.record("session_connected", fields: ["ddi_mounted": info.ddiMounted])
         } catch {
+            let code = (error as? BridgeError)?.code.rawValue ?? -1
+            AcceptanceLog.record("session_connect_failed", fields: ["code": code,
+                "detail": (error as? BridgeError)?.diagnostic ?? error.localizedDescription])
             state = .blocked(error.localizedDescription)
             errorMessage = error.localizedDescription
             statusMessage = "连接失败"
@@ -211,6 +242,7 @@ public final class ReplayEngine: ObservableObject {
 
     public func startPlayback(fromIndex startIdx: Int? = nil) {
         guard !timeline.isEmpty else { return }
+        AcceptanceLog.record("playback_start", fields: ["duration": totalDuration])
         playbackTask?.cancel()
         let begin = min(max(0, startIdx ?? pointIndex ?? 0), timeline.count - 1)
         state = .playing
@@ -254,6 +286,7 @@ public final class ReplayEngine: ObservableObject {
     }
 
     public func restoreRealLocation() async {
+        AcceptanceLog.record("restore_requested")
         playbackTask?.cancel()
         playbackTask = nil
         state = .restoring
@@ -263,13 +296,18 @@ public final class ReplayEngine: ObservableObject {
             pendingStore.clear()
             pendingRecord = nil
             lastWrittenPoint = nil
+            hasConfirmedWrite = false
             readbackStatus = .inactive
             pointIndex = nil
             elapsed = 0
             state = .ready
             statusMessage = "已恢复真实定位"
+            AcceptanceLog.record("restore_success")
         } catch {
-            state = .pendingRestore
+            let code = (error as? BridgeError)?.code.rawValue ?? -1
+            AcceptanceLog.record("restore_failure", fields: ["code": code,
+                "detail": (error as? BridgeError)?.diagnostic ?? error.localizedDescription])
+            state = pendingRecord != nil ? .pendingRestore : .blocked(error.localizedDescription)
             errorMessage = error.localizedDescription
             statusMessage = "恢复失败，请重试"
         }
@@ -279,6 +317,7 @@ public final class ReplayEngine: ObservableObject {
         guard let target = lastWrittenPoint else { return }
         let readback = TrackPoint(latitude: latitude, longitude: longitude, offset: 0)
         let delta = TrackMetrics.meters(readback, target)
+        AcceptanceLog.record("readback", fields: ["distance_meters": delta])
         let now = ContinuousClock.now
         if delta <= 15 {
             lastMatchedAt = now
@@ -346,6 +385,7 @@ public final class ReplayEngine: ObservableObject {
     }
 
     private func writePoint(_ point: TrackPoint) async throws {
+        let previousRecord = pendingRecord
         let record = PendingRestoreRecord(writtenAt: Date(),
                                           latitude: point.latitude,
                                           longitude: point.longitude)
@@ -355,13 +395,32 @@ public final class ReplayEngine: ObservableObject {
         if readbackStatus == .inactive {
             readbackStatus = .verifying
         }
-        try await session.setLocation(latitude: point.latitude, longitude: point.longitude)
+        do {
+            try await session.setLocation(latitude: point.latitude, longitude: point.longitude)
+            hasConfirmedWrite = true
+            AcceptanceLog.record("write_success", fields: ["offset": point.offset])
+        } catch {
+            if !hasConfirmedWrite && previousRecord == nil {
+                pendingStore.clear()
+                pendingRecord = nil
+                lastWrittenPoint = nil
+                readbackStatus = .inactive
+            }
+            throw error
+        }
     }
 
     private func handleWriteFailure(_ error: Error) {
+        let code = (error as? BridgeError)?.code.rawValue ?? -1
+        AcceptanceLog.record("write_failure", fields: ["kind": String(describing: type(of: error)), "code": code])
         errorMessage = error.localizedDescription
-        state = .pendingRestore
-        statusMessage = "连接中断，请保持 LocalDevVPN 开启后重连或恢复定位"
+        if pendingRecord != nil {
+            state = .pendingRestore
+            statusMessage = "连接中断，请保持本机 VPN 开启后重连或恢复定位"
+        } else {
+            state = .blocked(error.localizedDescription)
+            statusMessage = "连接未就绪"
+        }
     }
 
     private func setTimeline(_ points: [TrackPoint]) {

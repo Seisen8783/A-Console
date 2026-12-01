@@ -11,6 +11,9 @@ extern "C" {
 
 typedef struct ac_session ac_session;
 
+int32_t ac_loopback_start(void);
+int32_t ac_loopback_stop(void);
+
 typedef enum {
     AC_OK = 0,
     AC_ERR_UNREACHABLE = 1,

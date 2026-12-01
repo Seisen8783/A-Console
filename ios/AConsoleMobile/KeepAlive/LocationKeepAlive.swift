@@ -21,9 +21,13 @@ public final class LocationKeepAlive: NSObject, ObservableObject, CLLocationMana
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = kCLDistanceFilterNone
         #if os(iOS)
-        manager.allowsBackgroundLocationUpdates = true
         manager.pausesLocationUpdatesAutomatically = false
         #endif
+    }
+
+    private static var hasBackgroundLocationMode: Bool {
+        let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+        return modes.contains("location")
     }
 
     public func requestPermission() {
@@ -37,6 +41,12 @@ public final class LocationKeepAlive: NSObject, ObservableObject, CLLocationMana
     public func start(onLocation: @escaping (Double, Double) -> Void) {
         self.onLocation = onLocation
         isRunning = true
+        #if os(iOS)
+        if Self.hasBackgroundLocationMode {
+            manager.allowsBackgroundLocationUpdates = true
+            manager.showsBackgroundLocationIndicator = true
+        }
+        #endif
         manager.startUpdatingLocation()
     }
 

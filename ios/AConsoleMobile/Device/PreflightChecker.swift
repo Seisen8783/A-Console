@@ -23,7 +23,9 @@ public struct PreflightItem: Identifiable, Equatable, Sendable {
 public enum PreflightChecker {
     public static func run(loopbackHost: String = "10.7.0.1",
                            loopbackPort: UInt16 = 62078,
+                           connectionName: String = "本机 VPN",
                            locationAuth: CLAuthorizationStatus,
+                           sessionReady: Bool = false,
                            pendingRestore: PendingRestoreRecord?) async -> [PreflightItem] {
         var items: [PreflightItem] = []
 
@@ -53,8 +55,14 @@ public enum PreflightChecker {
         let reachable = await probeLoopback(host: loopbackHost, port: loopbackPort)
         items.append(PreflightItem(
             id: "loopback",
-            title: "LocalDevVPN 回环 (\(loopbackHost):\(loopbackPort))",
-            status: reachable ? .passed : .failed("无法连上本机回环，请先打开 LocalDevVPN。")
+            title: "\(connectionName) 回环端口（仅 TCP） (\(loopbackHost):\(loopbackPort))",
+            status: reachable ? .passed : .failed("无法连上本机回环，请确认所选 VPN 已导入连接配置并开启。")
+        ))
+
+        items.append(PreflightItem(
+            id: "debug-session",
+            title: "定位调试会话",
+            status: sessionReady ? .passed : .warning("端口可达不代表调试会话成功。请返回回放页连接会话，并核对连接结果。")
         ))
 
         let authOK: Bool

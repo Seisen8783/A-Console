@@ -24,4 +24,6 @@ ios/bridge/target/
 ios/bridge/build/
 ios/.build/
 ios/Packages/TrackCore/.build/
+ios/**/.swiftpm/
+ios/AConsoleMobile.xcodeproj/
 __pycache__/

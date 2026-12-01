@@ -1,7 +1,7 @@
 //! Native Rust bridge wrapping `idevice` for A Console Mobile (iOS) and CLI testing (macOS).
 #![allow(non_camel_case_types)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char};
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -25,6 +25,17 @@ use tokio::sync::{mpsc, oneshot};
 
 const DTSERVICEHUB: &str = "com.apple.instruments.dtservicehub";
 const CRYPTEXD_SERVICE: &str = "com.apple.security.cryptexd.remote";
+
+/// The external VPN client connects only to this app's loopback UDP listener.
+#[unsafe(no_mangle)]
+pub extern "C" fn ac_loopback_start() -> i32 {
+    unsafe { em_proxy::start_emotional_damage(c"127.0.0.1:51820".as_ptr()) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ac_loopback_stop() -> i32 {
+    unsafe { em_proxy::stop_emotional_damage() }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +144,11 @@ fn map_idevice_error(err: IdeviceError, default_status: ac_status) -> BridgeErro
         IdeviceError::ServiceNotFound => default_status,
         _ => default_status,
     };
-    BridgeError::new(status, err.to_string())
+    let message = match &err {
+        IdeviceError::Socket(error) => format!("{err} ({:?}, OS {:?})", error.kind(), error.raw_os_error()),
+        _ => err.to_string(),
+    };
+    BridgeError::new(status, message)
 }
 
 pub struct ac_session {
@@ -169,19 +184,47 @@ impl ProviderConfig {
 
 async fn establish_tunnel(
     provider: &dyn IdeviceProvider,
+    stage: &Cell<&'static str>,
 ) -> Result<(AdapterHandle, RsdHandshake, u16), BridgeError> {
-    let proxy = CoreDeviceProxy::connect(provider)
+    stage.set("lockdown TCP connection");
+    let mut lockdown = LockdownClient::connect(provider)
         .await
         .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    stage.set("pairing file");
+    let pairing = provider.get_pairing_file().await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_PAIRING))?;
+    stage.set("lockdown initial GetValue request");
+    lockdown.get_value(Some("ProductVersion"), None).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    stage.set("lockdown TLS session");
+    let legacy = lockdown.start_session(&pairing).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_PAIRING))?;
+    stage.set("CoreDeviceProxy service request");
+    let (port, ssl) = lockdown.start_service(CoreDeviceProxy::service_name()).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    stage.set("CoreDeviceProxy TCP connection");
+    let mut idevice = provider.connect(port).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    if ssl {
+        stage.set("CoreDeviceProxy TLS session");
+        idevice.start_session(&pairing, legacy).await
+            .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    }
+    stage.set("CDTunnel handshake");
+    let proxy = CoreDeviceProxy::new(idevice).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
     let rsd_port = proxy.tunnel_info().server_rsd_port;
+    stage.set("software tunnel");
     let adapter = proxy
         .create_software_tunnel()
         .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
     let mut handle = adapter.to_async_handle();
+    stage.set("RSD service connection");
     let stream = handle
         .connect_to_service_port(rsd_port)
         .await
         .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    stage.set("RSD handshake");
     let handshake = RsdHandshake::new(stream)
         .await
         .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
@@ -191,20 +234,25 @@ async fn establish_tunnel(
 async fn query_device_snapshot(
     provider: &dyn IdeviceProvider,
     handshake: &RsdHandshake,
+    stage: &Cell<&'static str>,
 ) -> Result<DeviceInfoSnapshot, BridgeError> {
+    stage.set("pairing file");
     let pairing = provider
         .get_pairing_file()
         .await
         .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_PAIRING))?;
 
+    stage.set("lockdown connection");
     let mut lockdown = LockdownClient::connect(provider)
         .await
         .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_UNREACHABLE))?;
+    stage.set("lockdown TLS session");
     lockdown
         .start_session(&pairing)
         .await
         .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_PAIRING))?;
 
+    stage.set("device version");
     let product_version = lockdown
         .get_value(Some("ProductVersion"), None)
         .await
@@ -212,6 +260,7 @@ async fn query_device_snapshot(
         .and_then(|v| v.as_string().map(ToString::to_string))
         .unwrap_or_default();
 
+    stage.set("device name");
     let device_name = lockdown
         .get_value(Some("DeviceName"), None)
         .await
@@ -219,6 +268,7 @@ async fn query_device_snapshot(
         .and_then(|v| v.as_string().map(ToString::to_string))
         .unwrap_or_else(|| "iPhone".to_string());
 
+    stage.set("developer mode query");
     let developer_mode = match AmfiClient::connect(provider).await {
         Ok(mut amfi) => amfi.get_developer_mode_status().await.unwrap_or(false),
         Err(_) => false,
@@ -552,13 +602,19 @@ fn open_session_with_config(
             let local = tokio::task::LocalSet::new();
             rt.block_on(local.run_until(async move {
                 let provider = config.make_provider();
+                let stage = Cell::new("provider initialization");
                 let init = tokio::time::timeout(timeout, async {
-                    let (handle, handshake, rsd_port) = establish_tunnel(provider.as_ref()).await?;
-                    let snapshot = query_device_snapshot(provider.as_ref(), &handshake).await?;
+                    let (handle, handshake, rsd_port) = establish_tunnel(provider.as_ref(), &stage).await?;
+                    let snapshot = query_device_snapshot(provider.as_ref(), &handshake, &stage).await?;
                     Ok::<_, BridgeError>((handle, handshake, rsd_port, snapshot))
                 })
                 .await
-                .unwrap_or_else(|_| Err(BridgeError::new(ac_status::AC_ERR_TIMEOUT, "session open timed out")));
+                .unwrap_or_else(|_| Err(BridgeError::new(ac_status::AC_ERR_TIMEOUT,
+                    format!("session open timed out during {}", stage.get()))))
+                .map_err(|mut error| {
+                    error.message = format!("{}: {}", stage.get(), error.message);
+                    error
+                });
 
                 let (handle, handshake, rsd_port, snapshot) = match init {
                     Ok(v) => v,
