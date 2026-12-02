@@ -15,6 +15,7 @@ path = "src/bin/ac_bridge_cli.rs"
 [dependencies]
 idevice = { version = "0.1.68", default-features = false, features = [
     "rustls",
+    "remote_pairing",
     "rustcrypto",
     "tcp",
     "usbmuxd",

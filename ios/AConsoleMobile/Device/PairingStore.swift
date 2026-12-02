@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 public enum PairingStoreError: LocalizedError, Sendable {
     case invalidPlist
@@ -38,12 +39,24 @@ public enum PairingStore {
         public let hostIDMasked: String
         public let systemBUID: String
         public let byteCount: Int
+        public var isRemote: Bool = false
     }
 
     public static func validate(_ data: Data) throws -> Summary {
         guard let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let dict = obj as? [String: Any] else {
             throw PairingStoreError.invalidPlist
+        }
+        if dict["public_key"] != nil || dict["private_key"] != nil {
+            guard let publicKey = dict["public_key"] as? Data, publicKey.count == 32,
+                  let privateKey = dict["private_key"] as? Data, privateKey.count == 32,
+                  let identifier = dict["identifier"] as? String,
+                  !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let signingKey = try? Curve25519.Signing.PrivateKey(rawRepresentation: privateKey),
+                  signingKey.publicKey.rawRepresentation == publicKey else {
+                throw PairingStoreError.invalidPlist
+            }
+            return Summary(hostIDMasked: "…\(identifier.suffix(4))", systemBUID: "", byteCount: data.count, isRemote: true)
         }
         let missing = requiredKeys.filter { dict[$0] == nil }
         guard missing.isEmpty else {

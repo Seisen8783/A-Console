@@ -120,6 +120,8 @@ flowchart LR
     CL -.->|"后台定位回读校验"| MApp
 ```
 
+手机单机版仍在真机验收阶段，尚未正式发布。12 月 2 日已接入 Remote Pairing，在 iPhone 12 / iOS 27.3、未检测到 Wi-Fi 时建立了定位调试会话；完整回放与长时间后台须另行验收。传统 Lockdown 凭证与 Remote Pairing 凭证不同，首次准备和最新证据见 [iOS 单机方案实施进度](docs/iOS-单机回放技术方案.md#实施与验收进度2026-12-02)。
+
 ### 2. 手机单机版模块架构（`ios-mobile` 分支）
 
 手机端源码全部自包含在 `ios/` 目录，与原 macOS / Windows 控制台互相独立：

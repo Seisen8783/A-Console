@@ -10,6 +10,7 @@ use std::time::Duration;
 use idevice::dvt::location_simulation::LocationSimulationClient;
 use idevice::dvt::remote_server::RemoteServerClient;
 use idevice::pairing_file::PairingFile;
+use idevice::remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native};
 use idevice::provider::{IdeviceProvider, RsdProvider, TcpProvider, UsbmuxdProvider};
 use idevice::services::amfi::AmfiClient;
 use idevice::services::core_device_proxy::CoreDeviceProxy;
@@ -163,14 +164,15 @@ enum ProviderConfig {
         _port: u16,
         pairing: PairingFile,
     },
+    Remote { addr: IpAddr, port: u16, pairing: RpPairingFile },
     Usbmuxd {
         provider: UsbmuxdProvider,
     },
 }
 
 impl ProviderConfig {
-    fn make_provider(&self) -> Box<dyn IdeviceProvider> {
-        match self {
+    fn make_provider(&self) -> Result<Box<dyn IdeviceProvider>, BridgeError> {
+        Ok(match self {
             Self::Tcp { addr, pairing, .. } => Box::new(TcpProvider {
                 addr: *addr,
                 scope_id: None,
@@ -178,8 +180,73 @@ impl ProviderConfig {
                 label: "a-console-mobile".into(),
             }),
             Self::Usbmuxd { provider } => Box::new(provider.clone()),
-        }
+            Self::Remote { .. } => return Err(BridgeError::new(ac_status::AC_ERR_TUNNEL, "remote pairing does not use lockdown")),
+        })
     }
+}
+
+/// Remote records use remotepairingd, never the legacy :62078 lockdown route.
+fn parse_tcp_config(addr: IpAddr, port: u16, bytes: &[u8]) -> Result<ProviderConfig, BridgeError> {
+    let value: plist::Value = plist::from_bytes(bytes)
+        .map_err(|_| BridgeError::new(ac_status::AC_ERR_PAIRING, "invalid pairing plist"))?;
+    if value.as_dictionary().is_some_and(|d| d.contains_key("public_key") || d.contains_key("private_key")) {
+        let pairing = RpPairingFile::from_bytes(bytes)
+            .map_err(|_| BridgeError::new(ac_status::AC_ERR_PAIRING, "invalid Remote Pairing record"))?;
+        if pairing.e_public_key != pairing.e_private_key.verifying_key() || pairing.identifier.trim().is_empty() {
+            return Err(BridgeError::new(ac_status::AC_ERR_PAIRING, "Remote Pairing keys or identifier are invalid"));
+        }
+        return Ok(ProviderConfig::Remote { addr, port: if port == 62078 { 49152 } else { port }, pairing });
+    }
+    let pairing = PairingFile::from_bytes(bytes)
+        .map_err(|_| BridgeError::new(ac_status::AC_ERR_PAIRING, "invalid lockdown pairing record"))?;
+    Ok(ProviderConfig::Tcp { addr, _port: port, pairing })
+}
+
+async fn establish_remote_tunnel(
+    addr: IpAddr, port: u16, mut pairing: RpPairingFile, stage: &Cell<&'static str>,
+) -> Result<(AdapterHandle, RsdHandshake, u16, DeviceInfoSnapshot), BridgeError> {
+    stage.set("Remote Pairing TCP connection");
+    let stream = tokio::net::TcpStream::connect((addr, port)).await
+        .map_err(|e| BridgeError::new(ac_status::AC_ERR_UNREACHABLE, e.to_string()))?;
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "A Console Mobile");
+    stage.set("Remote Pairing handshake");
+    client.attempt_pair_verify().await.map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    stage.set("Remote Pairing verification");
+    // Never initiate fresh pairing silently on reconnect; only verify imported credentials.
+    client.validate_pairing(&mut pairing).await.map_err(|e| map_idevice_error(e, ac_status::AC_ERR_PAIRING))?;
+    stage.set("Remote Pairing tunnel listener");
+    let tunnel_port = client.create_tcp_listener().await.map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    stage.set("Remote Pairing TLS-PSK tunnel");
+    let stream = tokio::net::TcpStream::connect((addr, tunnel_port)).await
+        .map_err(|e| BridgeError::new(ac_status::AC_ERR_TUNNEL, e.to_string()))?;
+    let tunnel = connect_tls_psk_tunnel_native(stream, client.encryption_key()).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    let rsd_port = tunnel.info.server_rsd_port;
+    let our_ip = tunnel.info.client_address.parse::<IpAddr>()
+        .map_err(|e| BridgeError::new(ac_status::AC_ERR_TUNNEL, e.to_string()))?;
+    let their_ip = tunnel.info.server_address.parse::<IpAddr>()
+        .map_err(|e| BridgeError::new(ac_status::AC_ERR_TUNNEL, e.to_string()))?;
+    let mtu = tunnel.info.mtu as usize;
+    let mut adapter = idevice::tcp::adapter::Adapter::new(Box::new(tunnel.into_inner()), our_ip, their_ip);
+    adapter.set_mss(mtu.saturating_sub(60));
+    let mut handle = adapter.to_async_handle();
+    stage.set("Remote Pairing RSD handshake");
+    let stream = handle.connect_to_service_port(rsd_port).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    let mut handshake = RsdHandshake::new(stream).await
+        .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_TUNNEL))?;
+    let product_version = handshake.properties.get("OSVersion").and_then(|v| v.as_string()).unwrap_or_default().to_string();
+    let device_name = handshake.properties.get("DeviceName").and_then(|v| v.as_string()).unwrap_or("iPhone").to_string();
+    // Query AMFI through RSD; never infer developer mode from tunnel reachability.
+    stage.set("Remote Pairing developer mode query");
+    let developer_mode = match AmfiClient::connect_rsd(&mut handle, &mut handshake).await {
+        Ok(mut amfi) => amfi.get_developer_mode_status().await
+            .map_err(|e| map_idevice_error(e, ac_status::AC_ERR_DEV_MODE))?,
+        Err(e) => return Err(map_idevice_error(e, ac_status::AC_ERR_DEV_MODE)),
+    };
+    let snapshot = DeviceInfoSnapshot { product_version, device_name, developer_mode,
+        ddi_mounted: handshake.services.contains_key(DTSERVICEHUB) };
+    Ok((handle, handshake, rsd_port, snapshot))
 }
 
 async fn establish_tunnel(
@@ -285,7 +352,7 @@ async fn query_device_snapshot(
 }
 
 async fn query_ecid(config: ProviderConfig) -> Result<u64, BridgeError> {
-    let provider = config.make_provider();
+    let provider = config.make_provider()?;
     let pairing = provider
         .get_pairing_file()
         .await
@@ -396,7 +463,10 @@ async fn mount_ddi_from_dir(
     let trustcache = tokio::fs::read(restore_dir.join(tc_rel))
         .await
         .map_err(|e| BridgeError::new(ac_status::AC_ERR_DDI, format!("cannot read LoadableTrustCache: {e}")))?;
-    let ecid = query_ecid(config).await?;
+    let ecid = match handshake.properties.get("UniqueChipID").and_then(|v| v.as_unsigned_integer()) {
+        Some(ecid) => ecid,
+        None => query_ecid(config).await?,
+    };
 
     mounter
         .mount_personalized_rsd(
@@ -559,7 +629,7 @@ async fn run_session_worker(
 }
 
 async fn run_heartbeat_loop(config: ProviderConfig) {
-    let provider = config.make_provider();
+    let Ok(provider) = config.make_provider() else { return; };
     let Ok(mut hb) = HeartbeatClient::connect(provider.as_ref()).await else {
         return;
     };
@@ -601,9 +671,12 @@ fn open_session_with_config(
 
             let local = tokio::task::LocalSet::new();
             rt.block_on(local.run_until(async move {
-                let provider = config.make_provider();
                 let stage = Cell::new("provider initialization");
                 let init = tokio::time::timeout(timeout, async {
+                    if let ProviderConfig::Remote { addr, port, pairing } = &config {
+                        return establish_remote_tunnel(*addr, *port, pairing.clone(), &stage).await;
+                    }
+                    let provider = config.make_provider()?;
                     let (handle, handshake, rsd_port) = establish_tunnel(provider.as_ref(), &stage).await?;
                     let snapshot = query_device_snapshot(provider.as_ref(), &handshake, &stage).await?;
                     Ok::<_, BridgeError>((handle, handshake, rsd_port, snapshot))
@@ -751,19 +824,11 @@ pub extern "C" fn ac_session_open(
         }
     };
     let plist_bytes = unsafe { std::slice::from_raw_parts(pairing_plist, pairing_len) };
-    let pairing = match PairingFile::from_bytes(plist_bytes) {
-        Ok(p) => p,
-        Err(e) => {
-            set_last_error(format!("invalid pairing file: {e}"));
-            return ac_status::AC_ERR_PAIRING;
-        }
+    let config = match parse_tcp_config(addr, port, plist_bytes) {
+        Ok(config) => config,
+        Err(err) => { set_last_error(err.message); return err.status; }
     };
     let timeout = Duration::from_millis(u64::from(timeout_ms.max(1000)));
-    let config = ProviderConfig::Tcp {
-        addr,
-        _port: port,
-        pairing,
-    };
     match open_session_with_config(config, timeout) {
         Ok(session) => {
             unsafe { *out = Box::into_raw(session) };
@@ -917,6 +982,39 @@ pub extern "C" fn ac_last_error() -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_pairing_selects_remote_port_and_validates_keys_before_network() {
+        let pairing = RpPairingFile::generate("test-only");
+        let addr = "127.0.0.1".parse().unwrap();
+        assert!(matches!(parse_tcp_config(addr, 62078, &pairing.to_bytes()).unwrap(), ProviderConfig::Remote { port: 49152, .. }));
+        assert!(matches!(parse_tcp_config(addr, 50000, &pairing.to_bytes()).unwrap(), ProviderConfig::Remote { port: 50000, .. }));
+        let mut invalid = pairing.clone();
+        invalid.e_public_key = RpPairingFile::generate("other-test").e_public_key;
+        assert!(parse_tcp_config(addr, 62078, &invalid.to_bytes()).is_err());
+        invalid = pairing;
+        invalid.identifier.clear();
+        assert!(parse_tcp_config(addr, 62078, &invalid.to_bytes()).is_err());
+    }
+
+    #[tokio::test]
+    async fn remote_connection_sends_rppairing_instead_of_lockdown_and_reports_stage() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut magic = [0u8; 9];
+            stream.read_exact(&mut magic).await.unwrap();
+            assert_eq!(&magic, b"RPPairing");
+            // Close before greeting response to model the real device failure.
+        });
+        let stage = Cell::new("initial");
+        let result = establish_remote_tunnel(addr.ip(), addr.port(), RpPairingFile::generate("test-only"), &stage).await;
+        assert!(result.is_err());
+        assert_eq!(stage.get(), "Remote Pairing handshake");
+        server.await.unwrap();
+    }
 
     #[test]
     fn usb_lookup_without_ambient_runtime_returns_error_for_missing_device() {

@@ -33,6 +33,8 @@ typedef struct {
     bool ddi_mounted;
 } ac_device_info;
 
+// Accepts a lockdown or Remote Pairing plist. Remote records use :49152 when
+// the legacy default :62078 is supplied; an explicit remote port is preserved.
 ac_status ac_session_open(const char *host_ip, uint16_t port,
                           const uint8_t *pairing_plist, size_t pairing_len,
                           uint32_t timeout_ms, ac_session **out);

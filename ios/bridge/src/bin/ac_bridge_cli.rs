@@ -26,9 +26,38 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage:");
+        eprintln!("  ac_bridge_cli pair-remote <USB-udid> <new-output.mobiledevicepairing>");
         eprintln!("  ac_bridge_cli usb [udid] [set <lat> <lon> | clear | info]");
         eprintln!("  ac_bridge_cli tcp <ip> <pairing.plist> [set <lat> <lon> | clear | info]");
         std::process::exit(2);
+    }
+
+    if args[1] == "pair-remote" {
+        let udid = args.get(2).expect("pair-remote requires USB UDID and output path");
+        let output = std::path::PathBuf::from(args.get(3).expect("missing output path"));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            use idevice::{IdeviceService, remote_pairing::{RemotePairingLockdownService, RpPairingFile}, usbmuxd::{UsbmuxdAddr, UsbmuxdConnection}};
+            let mut mux = UsbmuxdConnection::default().await.expect("usbmuxd");
+            let device = mux.get_devices().await.expect("devices").into_iter().find(|d| d.udid == *udid).expect("USB device not found");
+            let provider = device.to_provider(UsbmuxdAddr::default(), "a-console-remote-pair");
+            let service = RemotePairingLockdownService::connect(&provider).await.expect("remote pairing USB service");
+            let mut client = service.into_client("A Console Mobile").expect("remote client");
+            let mut pairing = RpPairingFile::generate("A Console Mobile");
+            eprintln!("Confirm the remote pairing request on your iPhone if prompted.");
+            tokio::time::timeout(std::time::Duration::from_secs(120), client.connect(&mut pairing, || async { "000000".into() })).await.expect("pairing timed out").expect("remote pairing failed");
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)] {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&output).expect("cannot create new credential file");
+            file.write_all(&pairing.to_bytes()).expect("write pairing");
+            eprintln!("Remote pairing exported to {}", output.display());
+        });
+        return;
     }
 
     let mut session: *mut ac_session = ptr::null_mut();

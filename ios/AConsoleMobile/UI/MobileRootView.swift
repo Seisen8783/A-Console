@@ -20,7 +20,10 @@ public final class MobileSettings: ObservableObject {
     }
 
     public var loopbackPort: UInt16 {
-        Self.defaultLoopbackPort
+        if let data = try? PairingStore.load(), let summary = try? PairingStore.validate(data), summary.isRemote {
+            return 49152
+        }
+        return Self.defaultLoopbackPort
     }
 
     public var ddiDirectoryURL: URL {
@@ -678,7 +681,7 @@ public struct SettingsMobileView: View {
             Form {
                 Section("配对凭证（仅存本机钥匙串）") {
                     if let summary = pairingSummary {
-                        Text("HostID: \(summary.hostIDMasked)")
+                        Text("\(summary.isRemote ? "Remote Pairing" : "HostID"): \(summary.hostIDMasked)")
                         Text("大小: \(summary.byteCount) 字节")
                         Button("替换配对文件", action: onImportPairing)
                         Button("删除配对文件", role: .destructive) {
@@ -728,7 +731,7 @@ public struct SettingsMobileView: View {
                         }
                     }
                     TextField("回环 IP", text: $settings.loopbackHost)
-                    LabeledContent("lockdownd 端口", value: "\(settings.loopbackPort)")
+                    LabeledContent("设备连接端口", value: "\(settings.loopbackPort)")
                 }
             }
             .navigationTitle("设置")
