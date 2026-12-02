@@ -1,0 +1,41 @@
+name: macOS console
+on:
+  push:
+    paths: ['macos/**', 'cloudflare/**', 'tools/verify_public_bundle.py', 'VERSION', '.github/workflows/macos-console.yml']
+  pull_request:
+    paths: ['macos/**', 'cloudflare/**', 'tools/verify_public_bundle.py', 'VERSION', '.github/workflows/macos-console.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - name: Install device bridge test dependencies
+        run: python -m pip install --require-hashes -r macos/bridge-requirements.txt
+      - name: Test native console
+        run: swift test --package-path macos
+      - name: Test installer, gateway and device bridge
+        run: python -m unittest discover -s macos/Tests/Python
+      - name: Test Worker lifecycle and authorization
+        working-directory: cloudflare
+        run: |
+          npm ci
+          npm test
+      - name: Check browser scripts
+        run: |
+          for script in macos/Sources/UnRealConsole/Resources/RemoteWeb/*.js; do
+            node --check "$script"
+          done

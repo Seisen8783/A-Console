@@ -5,24 +5,13 @@ package_dir=$(cd "$(dirname "$0")" && pwd)
 repo_dir=$(cd "$package_dir/.." && pwd)
 version_file="$repo_dir/VERSION"
 
-# 版本号：每次构建 +0.0.01，写回仓库的 VERSION 文件。
-# 脚本放在仓库根的 tools/ 下也能找到同一个 VERSION 文件。
-if [ ! -f "$version_file" ]; then
-    printf '2.0.13\n' > "$version_file"
-fi
-
+# Release versions are selected in source control; rebuilding must not change them.
 current_version=$(tr -d '[:space:]' < "$version_file")
 if [[ ! "$current_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
     printf 'VERSION 文件格式不对：%s\n' "$current_version" >&2
     exit 1
 fi
-major="${BASH_REMATCH[1]}"
-minor="${BASH_REMATCH[2]}"
-patch="${BASH_REMATCH[3]}"
-next_patch=$((patch + 1))
-next_version="$major.$minor.$next_patch"
-printf '%s\n' "$next_version" > "$version_file"
-printf '版本号 %s → %s\n' "$current_version" "$next_version" >&2
+printf '构建版本 %s\n' "$current_version" >&2
 
 # SwiftPM 自带的沙箱在受限终端（CI、容器、代理会话）里会因 sandbox_apply 失败。
 # 先按默认方式构建，失败则退回无沙箱模式。
@@ -44,7 +33,7 @@ app="$stage/A Console.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin_dir/UnRealConsole" "$app/Contents/MacOS/UnRealConsole"
 ditto "$bin_dir/UnRealConsole_UnRealConsole.bundle" "$app/Contents/Resources/UnRealConsole_UnRealConsole.bundle"
-# SwiftPM copies VERSION after the next build number is reserved; keep the UI on this app's version.
+# Keep the copied resource and Info.plist on the explicitly selected release version.
 printf '%s\n' "$current_version" > "$app/Contents/Resources/UnRealConsole_UnRealConsole.bundle/Contents/Resources/VERSION"
 
 # Use verified build tools for the app executable's architecture.
@@ -139,7 +128,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>UnRealConsole</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$current_version</string>
-  <key>CFBundleVersion</key><string>$next_patch</string>
+  <key>CFBundleVersion</key><string>$current_version</string>
   <key>CFBundleIconFile</key><string>AConsole</string>
   $icon_name
   <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>A Console Activation</string><key>CFBundleURLSchemes</key><array><string>aconsole</string></array></dict></array>

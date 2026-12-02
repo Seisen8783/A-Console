@@ -18,7 +18,8 @@ jobs:
           architecture: x64
       - run: python -m pip install -r windows/requirements.txt
       - run: python -m unittest discover -s windows
-      - run: python -m unittest discover -s macos/Tests/Python
+      - name: Test shared Windows device bridge
+        run: python -m unittest discover -s macos/Tests/Python -p test_device_bridge.py
       - name: Stage official Apple Devices offline packages
         shell: powershell
         run: ./windows/stage-apple-devices.ps1

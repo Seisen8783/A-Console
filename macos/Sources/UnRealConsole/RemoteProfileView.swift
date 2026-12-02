@@ -36,7 +36,7 @@ struct RemoteProfileView: View {
                     HStack {
                         Button("导出加密备份") { profile.exportBackup() }
                             .disabled(profile.name == nil || !profile.canExportBackup || profile.loading)
-                            .help(profile.name != nil && !profile.canExportBackup ? "导入的备份不可再次导出" : "导出仅限本机恢复的加密备份")
+                            .help(profile.name != nil && !profile.canExportBackup ? "导入的备份不可再次导出" : "导出可跨 Mac 恢复的加密备份")
                         Button("删除本机配置", role: .destructive) { profile.remove() }.disabled(profile.name == nil || control.running)
                     }
                     HStack {
@@ -104,7 +104,6 @@ struct RemoteProfileView: View {
                     }
                 }
                 Spacer()
-                Button("关闭公网入口") { control.stopPublic() }.disabled(!control.publicRunning)
             }
         }
         .padding(24).font(ConsoleFonts.regular(12)).buttonStyle(ConsoleButtonStyle())
