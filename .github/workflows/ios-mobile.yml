@@ -41,7 +41,7 @@ jobs:
           ipa="dist/A-Console-Mobile-${version}-unsigned.ipa"
           test -f "$ipa"
           test -f "$ipa.sha256"
-          shasum -a 256 -c "$ipa.sha256"
+          (cd "$(dirname "$ipa")" && shasum -a 256 -c "$(basename "$ipa").sha256")
           python3 ios/tools/generate_sidestore_source.py \
             --ipa "$ipa" \
             --version "$version" \
