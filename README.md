@@ -1,5 +1,7 @@
 # A Console
 
+macOS 2.0.73 移除了远程连接配置页底部的「关闭公网入口」按钮。
+
 macOS 2.0.72 整合可跨 Mac 恢复的加密备份、公网地址绑定与闲置回收，以及公网配对页导航修复。导出备份时生成 `.acfriend` 和独立恢复密钥文件；恢复配置仍需原有设备激活，导入备份不可再次导出。构建统一读取 `VERSION`，不再自动递增，避免界面与安装包版本不一致。当前安装包验证与交付进度见 [macOS 2.0.72 验证记录](docs/macOS-2.0.72-验证记录.md)。
 
 macOS 2.0.69 已生成本地 DMG，包含最新客户端、网页远控重设计、横向/纵向切换与全屏入口，以及针对当前网络连接问题的 HTTP/2 隧道设置。网页自动全屏和方向锁取决于浏览器支持；拒绝原生全屏时可使用横向布局和手动全屏按钮。本版本安装包未公开发布，GitHub/Gitee 下载入口保持现有版本；本机配置备份单独保存，不随源码或安装包分发。
@@ -24,7 +26,7 @@ macOS 新增管理员“填写配置”表单（直接写入 Worker Secrets）�
 
 ## 一、下载 macOS & Windows 版本
 
-- **macOS 2.0.72 预览版** · [下载 macOS 安装包（DMG）](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.72/A-Console-2.0.72-macOS.dmg) · [SHA-256](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.72/A-Console-2.0.72-macOS.dmg.sha256)
+- **macOS 2.0.73 预览版** · [下载 macOS 安装包（DMG）](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.73/A-Console-2.0.73-macOS.dmg) · [SHA-256](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.73/A-Console-2.0.73-macOS.dmg.sha256)
 
   GitHub 托管完整安装包；Gitee 因 100 MB 单文件上限未完成安装包镜像。
 - **Windows 0.1.6 测试版（内置 Apple 设备）** · [下载 Windows x64 安装包（EXE）](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe)
@@ -46,7 +48,7 @@ Windows 版面向 Windows 11 x64 和 iOS 17.4 或以上。[查看 Windows 安装
 ### 1. 安装控制台
 
 1. 点击上方的新版 DMG 链接，等待下载完成。
-2. 在 Mac 的「下载」文件夹中双击 `A-Console-2.0.72-macOS.dmg`。
+2. 在 Mac 的「下载」文件夹中双击 `A-Console-2.0.73-macOS.dmg`。
 3. 打开镜像内的 **安装 A Console.app**，点击安装按钮。安装器将更新「应用程序」中的旧版本；更新前请先重置定位并停止远控。
 4. 打开访达，在左侧点击「应用程序」，找到并打开已安装的应用。
 5. 如果 Mac 提示无法验证开发者，这是因为安装包使用临时签名，尚未经过 Apple 公证。确认文件来自本仓库后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在系统设置中选择是否打开。

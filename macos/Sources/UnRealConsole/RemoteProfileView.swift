@@ -104,7 +104,6 @@ struct RemoteProfileView: View {
                     }
                 }
                 Spacer()
-                Button("关闭公网入口") { control.stopPublic() }.disabled(!control.publicRunning)
             }
         }
         .padding(24).font(ConsoleFonts.regular(12)).buttonStyle(ConsoleButtonStyle())
