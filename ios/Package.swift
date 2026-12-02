@@ -20,6 +20,8 @@ let package = Package(
             exclude: [
                 "App/MobileApp.swift",
                 "Resources/Info.plist",
+                "Resources/Fonts",
+                "Resources/Assets.xcassets",
             ]
         ),
         .testTarget(

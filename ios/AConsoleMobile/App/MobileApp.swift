@@ -2,13 +2,16 @@ import SwiftUI
 
 @main
 struct AConsoleMobileApp: App {
+    init() { MobileFonts.register() }
     var body: some Scene {
         WindowGroup {
+            MobileTheme {
             #if canImport(ACBridge)
             MobileRootView(connector: ACBridgeConnector())
             #else
             MobileRootView(connector: UnsupportedBridgeConnector())
             #endif
+            }
         }
     }
 }

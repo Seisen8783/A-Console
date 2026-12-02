@@ -61,6 +61,65 @@ final class ReplayEngineTests: XCTestCase {
         func clear() { self.record = nil }
     }
 
+    @MainActor
+    func testDailyPreferencesRestoreWithoutStartingLocation() throws {
+        let name = "AConsolePreferencesTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let connector = MockConnector()
+        let engine = ReplayEngine(session: DeviceSession(connector: connector), pendingStore: MemoryPendingStore())
+        engine.loadBundledTrack()
+        engine.paceInput = "6:30"; engine.lapsInput = "3"; engine.useCenterline = false
+        ReplayPreferences(engine).save(to: defaults)
+        let restored = ReplayEngine(session: DeviceSession(connector: connector), pendingStore: MemoryPendingStore())
+        restored.loadBundledTrack()
+        try XCTUnwrap(ReplayPreferences.load(from: defaults)).apply(to: restored)
+        XCTAssertEqual(restored.paceInput, "6:30")
+        XCTAssertEqual(restored.lapCount, 3)
+        XCTAssertFalse(restored.useCenterline)
+        XCTAssertEqual(connector.openCalls, 0)
+        restored.lengthMode = .kilometers
+        restored.targetKilometers = "0"
+        XCTAssertNotNil(restored.configurationProblem)
+    }
+
+    func testStartupPrioritizesRecoveryAndSeparatesVPNFromSession() {
+        XCTAssertEqual(StartupStep.next(hasPairing: true, vpnReachable: true, sessionReady: true, pendingRestore: true), .restore)
+        XCTAssertEqual(StartupStep.next(hasPairing: false, vpnReachable: true, sessionReady: false, pendingRestore: false), .pairing)
+        XCTAssertEqual(StartupStep.next(hasPairing: true, vpnReachable: false, sessionReady: false, pendingRestore: false), .vpn)
+        XCTAssertEqual(StartupStep.next(hasPairing: true, vpnReachable: true, sessionReady: false, pendingRestore: false), .connect)
+        XCTAssertEqual(StartupStep.next(hasPairing: true, vpnReachable: true, sessionReady: true, pendingRestore: false), .ready)
+    }
+
+    @MainActor
+    func testAnchorAndFinishedPlaybackKeepHoldingUntilExplicitReset() async throws {
+        let connector = MockConnector()
+        let store = MemoryPendingStore()
+        let engine = ReplayEngine(session: DeviceSession(connector: connector), pendingStore: store)
+        engine.loadBundledTrack()
+        engine.useCenterline = false
+        engine.lapsInput = "2"
+        engine.rebuildRoute()
+        XCTAssertEqual(engine.lapCount, 2)
+        await engine.connect(pairingPlist: Data([1]), configuration: .init())
+        await engine.locateStart()
+        let handle = try XCTUnwrap(connector.handles.last)
+        try await Task.sleep(for: .milliseconds(5200))
+        XCTAssertGreaterThanOrEqual(handle.setCalls.count, 2)
+        engine.startPlayback(fromIndex: engine.timeline.count - 1)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(engine.state, .finished)
+        let finishedCount = handle.setCalls.count
+        try await Task.sleep(for: .milliseconds(5200))
+        XCTAssertGreaterThan(handle.setCalls.count, finishedCount)
+        XCTAssertNotNil(store.record)
+        XCTAssertEqual(handle.clearCalls, 0, "Natural completion must keep the simulated start location")
+        await engine.restoreRealLocation()
+        XCTAssertEqual(engine.state, .ready)
+        XCTAssertEqual(handle.clearCalls, 1)
+        XCTAssertNil(store.record)
+    }
+
     func testPairingStoreValidationRejectsIncompletePlist() throws {
         let incomplete = try PropertyListSerialization.data(fromPropertyList: ["HostID": "abc"],
                                                             format: .xml,
@@ -159,6 +218,9 @@ final class ReplayEngineTests: XCTestCase {
         XCTAssertEqual(engine.elapsed, pausedElapsed, accuracy: 0.001)
         XCTAssertGreaterThan(engine.timeline.count, singleLapCount * 2)
         XCTAssertEqual(engine.currentLap, 1)
+        XCTAssertEqual(connector.handles.last?.clearCalls, 0, "Pause must never reset location")
+        XCTAssertEqual(engine.state, .paused)
+        await engine.restoreRealLocation()
     }
 
     @MainActor
@@ -197,5 +259,6 @@ final class ReplayEngineTests: XCTestCase {
         await engine.locateStart()
         XCTAssertEqual(engine.state, .atStart)
         XCTAssertNotNil(pendingStore.load())
+        await engine.restoreRealLocation()
     }
 }

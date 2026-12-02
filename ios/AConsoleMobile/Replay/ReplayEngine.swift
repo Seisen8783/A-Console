@@ -70,6 +70,23 @@ public final class ReplayEngine: ObservableObject {
         }
     }
 
+    public var hasEstablishedPosition: Bool {
+        [.atStart, .playing, .paused, .finished, .reconnecting].contains(state)
+    }
+
+    public var configurationProblem: String? {
+        if originalRoute?.untimedSegments != nil && ReplayPace.parse(paceInput) == nil { return "请输入有效配速，例如 7:29。" }
+        if lengthMode == .laps && lapCount == nil { return "圈数需为 1–99 的整数。" }
+        if lengthMode == .kilometers && targetMeters == nil { return "请输入大于 0 且不超过 1000 的公里数。" }
+        if state == .paused, let laps = lapCount, laps < currentLap { return "圈数不能少于当前圈。" }
+        return nil
+    }
+
+    public var estimatedFinish: Date? {
+        guard state == .playing else { return nil }
+        return Date().addingTimeInterval(max(0, totalDuration - elapsed))
+    }
+
     public var isPlayingOrPaused: Bool {
         state == .playing || state == .paused || state == .reconnecting
     }
@@ -108,7 +125,6 @@ public final class ReplayEngine: ObservableObject {
 
     public var lapCount: Int? {
         if lengthMode == .kilometers { return 1 }
-        guard useCenterline, loop != nil else { return 1 }
         guard let value = Int(lapsInput), (1...99).contains(value) else { return nil }
         return value
     }
@@ -186,6 +202,10 @@ public final class ReplayEngine: ObservableObject {
             setTimeline([])
             return
         }
+        if state == .paused, let laps = lapCount, laps < currentLap {
+            errorMessage = "圈数不能少于当前圈。"
+            return
+        }
         let laps = max(1, lengthMode == .kilometers ? 1 : (lapCount ?? 1))
         let scale = Double(appliedPace) / Double(geometryPace)
 
@@ -227,6 +247,11 @@ public final class ReplayEngine: ObservableObject {
     }
 
     public func locateStart() async {
+        guard pendingRecord == nil || hasEstablishedPosition else {
+            errorMessage = "请先重置上次未结束的定位。"
+            return
+        }
+        playbackTask?.cancel()
         guard let first = timeline.first else { return }
         errorMessage = nil
         do {
@@ -234,14 +259,17 @@ public final class ReplayEngine: ObservableObject {
             pointIndex = 0
             elapsed = 0
             state = .atStart
-            statusMessage = "已定位到轨迹起点"
+            statusMessage = "已接管定位，保持起点"
+            playbackTask = Task { [weak self] in
+                await self?.runPositionKeepAlive(holding: first, state: .atStart)
+            }
         } catch {
             handleWriteFailure(error)
         }
     }
 
     public func startPlayback(fromIndex startIdx: Int? = nil) {
-        guard !timeline.isEmpty else { return }
+        guard !timeline.isEmpty, [.ready, .atStart, .paused, .finished].contains(state) else { return }
         AcceptanceLog.record("playback_start", fields: ["duration": totalDuration])
         playbackTask?.cancel()
         let begin = min(max(0, startIdx ?? pointIndex ?? 0), timeline.count - 1)
@@ -261,7 +289,7 @@ public final class ReplayEngine: ObservableObject {
         statusMessage = "已暂停（保持当前位置）"
         let current = timeline[min(max(0, pointIndex ?? 0), timeline.count - 1)]
         playbackTask = Task { [weak self] in
-            await self?.runPauseKeepAlive(holding: current)
+            await self?.runPositionKeepAlive(holding: current, state: .paused)
         }
     }
 
@@ -360,19 +388,25 @@ public final class ReplayEngine: ObservableObject {
         }
 
         guard !Task.isCancelled else { return }
-        if let first = timeline.first {
-            try? await writePoint(first)
-            pointIndex = 0
-            elapsed = 0
+        guard let first = timeline.first else { return }
+        do {
+            try await writePoint(first)
+        } catch {
+            handleWriteFailure(error)
+            return
         }
+        pointIndex = 0
+        elapsed = 0
         state = .finished
-        statusMessage = "回放结束，已返回起点（点击「恢复真实定位」结束模拟）"
+        statusMessage = "回放结束，保持起点"
+        AcceptanceLog.record("playback_finished")
+        await runPositionKeepAlive(holding: first, state: .finished)
     }
 
-    private func runPauseKeepAlive(holding point: TrackPoint) async {
-        while !Task.isCancelled && state == .paused {
+    private func runPositionKeepAlive(holding point: TrackPoint, state expectedState: ReplayState) async {
+        while !Task.isCancelled && state == expectedState {
             try? await Task.sleep(for: .seconds(5))
-            if Task.isCancelled || state != .paused { break }
+            if Task.isCancelled || state != expectedState { break }
             do {
                 try await writePoint(point)
             } catch {
