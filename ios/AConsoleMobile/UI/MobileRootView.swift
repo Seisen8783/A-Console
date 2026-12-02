@@ -849,7 +849,7 @@ public struct SettingsMobileView: View {
             }
             .scrollContentBackground(.hidden).background(palette.background)
             .navigationTitle("设置").mobileInlineTitle()
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.foregroundStyle(palette.text).buttonStyle(.plain) } }
             .onAppear { if proxy.configurationURL == nil { proxy.prepareConfiguration() } }
         }
     }
