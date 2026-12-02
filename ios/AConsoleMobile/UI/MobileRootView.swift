@@ -331,6 +331,7 @@ public struct MobileRootView: View {
 
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if preparing { ProgressView("正在准备定位…").font(MobileFonts.regular(12)) }
             if let acceptanceStatus {
                 Text(acceptanceStatus).font(MobileFonts.regular(12)).foregroundStyle(.secondary)
             }
