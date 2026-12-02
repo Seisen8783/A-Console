@@ -94,7 +94,13 @@ public final class LocationKeepAlive: NSObject, ObservableObject, CLLocationMana
         guard let latest = locations.last else { return }
         let lat = latest.coordinate.latitude
         let lon = latest.coordinate.longitude
+        let sourceAvailable = latest.sourceInformation != nil
+        let simulated = latest.sourceInformation?.isSimulatedBySoftware ?? false
+        let accuracy = latest.horizontalAccuracy
+        let age = Date().timeIntervalSince(latest.timestamp)
         Task { @MainActor in
+            AcceptanceLog.record("system_location", fields: ["source_available": sourceAvailable,
+                "simulated_by_software": simulated, "accuracy_meters": accuracy, "age_seconds": age])
             self.onLocation?(lat, lon)
         }
     }
