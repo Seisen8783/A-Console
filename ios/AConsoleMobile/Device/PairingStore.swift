@@ -70,18 +70,31 @@ public enum PairingStore {
 
     public static func save(_ data: Data) throws -> Summary {
         let summary = try validate(data)
-        try delete()
-        let query: [String: Any] = [
+        let identity: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+        ]
+        let values: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: data,
         ]
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw PairingStoreError.keychainError(status)
-        }
+        let update = SecItemUpdate(identity as CFDictionary, values as CFDictionary)
+        if update == errSecItemNotFound {
+            let status = SecItemAdd(identity.merging(values) { _, new in new } as CFDictionary, nil)
+            guard status == errSecSuccess else { throw PairingStoreError.keychainError(status) }
+        } else if update != errSecSuccess { throw PairingStoreError.keychainError(update) }
+        return summary
+    }
+
+    /// Computer preparation and Files delivery may stage a replacement here.
+    /// Validate and replace atomically; delete plaintext only after Keychain succeeds.
+    public static func importPendingFileIfPresent() throws -> Summary? {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("device.mobiledevicepairing")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let summary = try save(Data(contentsOf: url))
+        try FileManager.default.removeItem(at: url)
         return summary
     }
 

@@ -8,6 +8,7 @@ public struct TrackPreviewMap: View {
     public let route: TrackRoute?
     public let activePoint: TrackPoint?
 
+    @Environment(\.mobilePalette) private var palette
     @State private var position: MapCameraPosition = .automatic
 
     public init(route: TrackRoute?, activePoint: TrackPoint?) {
@@ -21,13 +22,13 @@ public struct TrackPreviewMap: View {
                 let segments = segmentedCoordinates(for: route)
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                     MapPolyline(coordinates: segment)
-                        .stroke(.blue.opacity(0.75), lineWidth: 4)
+                        .stroke(palette.accent, lineWidth: 4)
                 }
                 if let first = route.points.first {
                     Marker("起点", coordinate: mapCoordinate(for: first))
                         .tint(.green)
                 }
-                if let last = route.points.last, route.points.count > 1 {
+                if let last = route.points.last, let first = route.points.first, TrackMetrics.meters(first, last) > 10 {
                     Marker("终点", coordinate: mapCoordinate(for: last))
                         .tint(.orange)
                 }
@@ -35,7 +36,7 @@ public struct TrackPreviewMap: View {
             if let activePoint {
                 Annotation("当前", coordinate: mapCoordinate(for: activePoint)) {
                     Circle()
-                        .fill(Color.accentColor)
+                        .fill(palette.accent)
                         .frame(width: 14, height: 14)
                         .overlay(Circle().stroke(.white, lineWidth: 2))
                 }

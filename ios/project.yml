@@ -16,6 +16,10 @@ targets:
       - path: AConsoleMobile/KeepAlive
       - path: AConsoleMobile/Replay
       - path: AConsoleMobile/UI
+      - path: AConsoleMobile/Resources/Fonts
+        buildPhase: resources
+        type: folder
+      - path: AConsoleMobile/Resources/Assets.xcassets
       - path: licenses
         buildPhase: resources
       - path: THIRD_PARTY_NOTICES.txt
@@ -29,6 +33,7 @@ targets:
         SWIFT_VERSION: "5.9"
         CODE_SIGN_STYLE: Automatic
         OTHER_LDFLAGS: -lc++
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - package: TrackCore
       - framework: bridge/build/ACBridge.xcframework

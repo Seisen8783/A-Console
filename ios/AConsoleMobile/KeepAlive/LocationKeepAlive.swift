@@ -30,6 +30,14 @@ public final class LocationKeepAlive: NSObject, ObservableObject, CLLocationMana
         return modes.contains("location")
     }
 
+    public var hasLocationPermission: Bool {
+        #if os(iOS)
+        authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse
+        #else
+        authorizationStatus == .authorizedAlways || authorizationStatus == .authorized
+        #endif
+    }
+
     public func requestPermission() {
         #if os(iOS)
         if manager.authorizationStatus == .notDetermined {

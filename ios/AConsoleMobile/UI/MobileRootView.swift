@@ -61,6 +61,11 @@ public enum IncomingFileKind: Equatable, Sendable {
 
 public struct MobileRootView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.mobilePalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var selectedTab = PairingStore.hasPairing() ? 0 : 1
+    @State private var showsSettings = false
+    @State private var preparing = false
     @StateObject private var engine: ReplayEngine
     @StateObject private var keepAlive = LocationKeepAlive()
     @StateObject private var settings = MobileSettings()
@@ -93,33 +98,45 @@ public struct MobileRootView: View {
     }
 
     public var body: some View {
-        TabView {
-            replayTab
-                .tabItem { Label("回放", systemImage: "play.circle.fill") }
-            preflightTab
-                .tabItem { Label("连接预检", systemImage: "checklist") }
-            OnboardingMobileView()
-                .tabItem { Label("引导", systemImage: "questionmark.circle") }
-            SettingsMobileView(settings: settings,
-                               proxy: proxy,
-                               pairingSummary: $pairingSummary,
-                               ddiSummary: $ddiSummary,
-                               onImportPairing: { activeImporter = .pairing },
-                               onImportDDI: { activeImporter = .ddi })
-                .disabled(engine.isPlayingOrPaused)
-                .tabItem { Label("设置", systemImage: "gearshape") }
+        VStack(spacing: 0) {
+            Group { if selectedTab == 0 { replayTab } else { preparationTab } }
+            Divider()
+            HStack(spacing: 0) {
+                navigationButton("回放", image: "play.circle", tab: 0)
+                navigationButton("准备", image: "checklist", tab: 1)
+            }.padding(.top, 8).padding(.bottom, 4).background(palette.background)
+        }
+        .sheet(isPresented: $showsSettings) {
+            MobileTheme {
+                SettingsMobileView(settings: settings, proxy: proxy,
+                    pairingSummary: $pairingSummary, ddiSummary: $ddiSummary,
+                    onImportPairing: { showsSettings = false; activeImporter = .pairing },
+                    onImportDDI: { showsSettings = false; activeImporter = .ddi })
+            }
         }
         .task {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-preparation") { selectedTab = 1 }
+            if ProcessInfo.processInfo.arguments.contains("--preview-settings") { showsSettings = true }
+            #endif
             AcceptanceLog.record("app_started")
             do {
-                try AcceptanceLog.importTestPairingIfRequested()
+                if let imported = try PairingStore.importPendingFileIfPresent() {
+                    pairingSummary = imported
+                    AcceptanceLog.record("pairing_imported")
+                }
             } catch {
                 AcceptanceLog.record("pairing_import_error", fields: ["reason": error.localizedDescription])
-                alertMessage = "测试凭证导入失败：\(error.localizedDescription)"
+                alertMessage = "配对文件更新失败：\(error.localizedDescription)"
             }
             if settings.connectionMode == .amneziaWG { proxy.start() }
             proxy.prepareConfiguration()
             engine.loadBundledTrack()
+            if let name = UserDefaults.standard.string(forKey: "ac.mobile.savedTrack"), !name.contains("/"), !name.contains("..") {
+                let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Tracks/" + name)
+                if FileManager.default.fileExists(atPath: file.path) { engine.loadTrack(from: file, source: .localFile) }
+            }
+            ReplayPreferences.load()?.apply(to: engine)
             if let data = try? PairingStore.load() {
                 pairingSummary = try? PairingStore.validate(data)
             }
@@ -150,6 +167,14 @@ public struct MobileRootView: View {
             default:
                 break
             }
+        }
+        .onChange(of: ReplayPreferences(engine)) { _, preferences in
+            if !ProcessInfo.processInfo.arguments.contains("--acceptance-log") { preferences.save() }
+        }
+        .onChange(of: engine.state) { _, state in
+            #if os(iOS)
+            UIApplication.shared.isIdleTimerDisabled = engine.hasEstablishedPosition
+            #endif
         }
         .onChange(of: settings.connectionMode) { _, mode in
             if mode == .amneziaWG { proxy.start() } else { proxy.stop() }
@@ -192,24 +217,111 @@ public struct MobileRootView: View {
         }
     }
 
+    private func navigationButton(_ title: String, image: String, tab: Int) -> some View {
+        Button { selectedTab = tab } label: {
+            VStack(spacing: 3) {
+                Image(systemName: image).font(.system(size: 22))
+                Text(title).font(MobileFonts.medium(12))
+            }.frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(selectedTab == tab ? palette.accent : palette.text.opacity(0.6))
+        }.buttonStyle(.plain).accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+    }
+
     private var replayTab: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     TrackPreviewMap(route: engine.route, activePoint: activePoint)
-                        .frame(height: 240)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-
+                        .frame(height: typeSize.isAccessibilitySize ? 140 : 190)
+                        .clipShape(RoundedRectangle(cornerRadius: 15))
                     statusCard
-
                     trackConfigSection
-
-                    controlsSection
-                }
-                .padding()
+                }.padding(16)
             }
-            .navigationTitle("A Console Mobile")
+            .background(palette.background)
+            .navigationTitle("A Console")
+            .mobileInlineTitle()
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showsSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("设置").disabled(engine.hasEstablishedPosition || preparing)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                controlsSection.padding(.horizontal, 16).padding(.vertical, 10).background(palette.background)
+            }
         }
+    }
+
+    private var preparationTab: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label(startupStep.title, systemImage: startupStep == .ready ? "checkmark.circle.fill" : "circle.dashed")
+                    if startupStep == .restore {
+                        Button("重置位置", role: .destructive) { Task { await resetPosition() } }
+                    }
+                }
+                Section("1 · 配对文件") {
+                    Label(pairingSummary == nil ? "未导入" : "已导入", systemImage: pairingSummary == nil ? "circle" : "checkmark.circle")
+                    Button(pairingSummary == nil ? "导入配对文件" : "替换配对文件") { activeImporter = .pairing }
+                    Text("首次在电脑开启开发者模式并导出 Remote Pairing 文件。")
+                        .font(MobileFonts.regular(12)).foregroundStyle(.secondary)
+                }
+                Section("2 · 本机连接") {
+                    if settings.connectionMode == .amneziaWG {
+                        Link("安装 AmneziaWG", destination: URL(string: "https://apps.apple.com/cn/app/amneziawg/id6478942365")!)
+                        if let url = proxy.configurationURL { ShareLink("导出连接配置", item: url) }
+                        Text("在 AmneziaWG 导入配置并开启连接，然后返回 A Console。")
+                            .font(MobileFonts.regular(12)).foregroundStyle(.secondary)
+                    }
+                    Button("检查连接") { Task { await refreshPreflight() } }
+                    Label(vpnReady ? "连接可达" : "等待本机 VPN", systemImage: vpnReady ? "checkmark.circle" : "circle")
+                }
+                Section("3 · 定位权限") {
+                    Button("允许定位与后台回读") { keepAlive.requestPermission() }
+                    Text("回放、暂停及保持起点时，可切换应用；保持 VPN 开启，不要划掉 A Console。")
+                        .font(MobileFonts.regular(12)).foregroundStyle(.secondary)
+                    Button("连接并检查开发者服务") { Task {
+                        guard !preparing else { return }; preparing = true
+                        defer { preparing = false }
+                        await connectSession(); await refreshPreflight()
+                    } }
+                        .disabled(pairingSummary == nil || preparing || engine.hasEstablishedPosition)
+                    if ddiSummary == nil {
+                        Button("导入重启后所需的 DDI 缓存") { activeImporter = .ddi }
+                    } else { Label("DDI 已缓存", systemImage: "checkmark.circle") }
+                }
+                Section {
+                    Button("前往回放") { selectedTab = 0 }.disabled(pairingSummary == nil)
+                    DisclosureGroup("连接详情") {
+                        ForEach(preflightItems) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack { statusIcon(for: item.status); Text(item.title) }
+                                switch item.status {
+                                case .passed: EmptyView()
+                                case .warning(let detail), .failed(let detail): Text(detail).font(MobileFonts.regular(12)).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden).background(palette.background)
+            .navigationTitle("准备").mobileInlineTitle()
+            .toolbar { ToolbarItem(placement: .primaryAction) {
+                Button { showsSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("设置")
+                    .disabled(engine.hasEstablishedPosition || preparing)
+            } }
+            .disabled(preparing)
+        }
+    }
+
+    private var vpnReady: Bool { preflightItems.first(where: { $0.id == "loopback" })?.status == .passed }
+    private var startupStep: StartupStep {
+        .next(hasPairing: pairingSummary != nil, vpnReachable: vpnReady,
+              sessionReady: [.ready, .atStart, .playing, .paused, .finished].contains(engine.state),
+              pendingRestore: engine.pendingRecord != nil && !engine.hasEstablishedPosition)
     }
 
     private var activePoint: TrackPoint? {
@@ -219,15 +331,16 @@ public struct MobileRootView: View {
 
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if preparing { ProgressView("正在准备定位…").font(MobileFonts.regular(12)) }
             if let acceptanceStatus {
-                Text(acceptanceStatus).font(.caption).foregroundStyle(.secondary)
+                Text(acceptanceStatus).font(MobileFonts.regular(12)).foregroundStyle(.secondary)
             }
             HStack {
                 Text(engine.statusMessage)
-                    .font(.subheadline.weight(.medium))
+                    .font(MobileFonts.medium(14))
                 Spacer()
                 Text(readbackLabel)
-                    .font(.caption)
+                    .font(MobileFonts.regular(12))
                     .foregroundStyle(readbackColor)
             }
             if !engine.timeline.isEmpty {
@@ -262,30 +375,62 @@ public struct MobileRootView: View {
                     Spacer()
                     Text("\(TrackPipeline.formatMeters(engine.simulatedMeters)) / \(TrackPipeline.formatMeters(engine.totalMeters))")
                 }
-                .font(.caption.monospacedDigit())
+                .font(MobileFonts.regular(12).monospacedDigit())
                 .foregroundStyle(.secondary)
             }
             if let error = engine.errorMessage {
                 Text(error)
-                    .font(.caption)
+                    .font(MobileFonts.regular(12))
                     .foregroundStyle(.red)
             }
         }
         .padding(12)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 15))
     }
 
     private var trackConfigSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button("默认轨迹") { engine.loadBundledTrack() }
-                    .buttonStyle(.bordered)
-                Button("导入文件") { activeImporter = .track }
-                    .buttonStyle(.bordered)
-                Button("校园跑预设") { engine.applyCampusRunPreset() }
-                    .buttonStyle(.borderedProminent)
+            Picker("长度模式", selection: $engine.lengthMode) {
+                ForEach(LengthMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
             }
-            .disabled(engine.isPlayingOrPaused)
+            .pickerStyle(.segmented)
+            .onChange(of: engine.lengthMode) { _, _ in engine.rebuildRoute() }
+            .disabled(engine.hasEstablishedPosition)
+
+            HStack {
+                Text("配速")
+                TextField("7:29", text: $engine.paceInput)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 72)
+                    .onChange(of: engine.paceInput) { _, _ in engine.rebuildRoute() }
+                    .disabled(engine.hasEstablishedPosition && engine.state != .paused)
+                if engine.lengthMode == .laps {
+                    Text("圈数")
+                    TextField("1", text: $engine.lapsInput)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 54)
+                        .onChange(of: engine.lapsInput) { _, _ in engine.rebuildTimeline() }
+                        .disabled(engine.hasEstablishedPosition && engine.state != .paused)
+                } else {
+                    Text("公里")
+                    TextField("1.50", text: $engine.targetKilometers)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 72)
+                        .onChange(of: engine.targetKilometers) { _, _ in engine.rebuildRoute() }
+                        .disabled(engine.hasEstablishedPosition)
+                }
+            }
+            DisclosureGroup("进阶数据设定") {
+            HStack {
+                Button("默认轨迹") { UserDefaults.standard.removeObject(forKey: "ac.mobile.savedTrack"); engine.loadBundledTrack() }
+                    .buttonStyle(MobileButtonStyle())
+                Button("导入文件") { activeImporter = .track }
+                    .buttonStyle(MobileButtonStyle())
+            }
+            .disabled(engine.hasEstablishedPosition)
+
 
             if engine.trackSource != .bundled {
                 Picker("坐标基准", selection: $engine.coordinateSystem) {
@@ -295,130 +440,93 @@ public struct MobileRootView: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: engine.coordinateSystem) { _, _ in engine.rebuildRoute() }
-                .disabled(engine.isPlayingOrPaused)
+                .disabled(engine.hasEstablishedPosition)
             }
-
-            Picker("长度模式", selection: $engine.lengthMode) {
-                ForEach(LengthMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: engine.lengthMode) { _, _ in engine.rebuildRoute() }
-            .disabled(engine.isPlayingOrPaused)
 
             if engine.lengthMode == .laps && engine.loop != nil {
                 Toggle("单圈中线拟合", isOn: $engine.useCenterline)
-                    .font(.subheadline)
+                    .font(MobileFonts.regular(14))
                     .onChange(of: engine.useCenterline) { _, _ in engine.rebuildRoute() }
-                    .disabled(engine.isPlayingOrPaused)
+                    .disabled(engine.hasEstablishedPosition)
             }
 
-            HStack {
-                Text("配速")
-                TextField("7:29", text: $engine.paceInput)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 72)
-                    .onChange(of: engine.paceInput) { _, _ in engine.rebuildRoute() }
-                    .disabled(engine.isPlayingOrPaused)
-                if engine.lengthMode == .laps {
-                    Text("圈数")
-                    TextField("1", text: $engine.lapsInput)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 54)
-                        .onChange(of: engine.lapsInput) { _, _ in engine.rebuildTimeline() }
-                        .disabled(engine.isActivelyPlaying)
-                } else {
-                    Text("公里")
-                    TextField("1.50", text: $engine.targetKilometers)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 72)
-                        .onChange(of: engine.targetKilometers) { _, _ in engine.rebuildRoute() }
-                        .disabled(engine.isPlayingOrPaused)
-                }
-            }
+
+                Picker("定位口径", selection: $engine.reportAlignment) {
+                    ForEach(ReportAlignment.allCases) { Text($0.displayName).tag($0) }
+                }.onChange(of: engine.reportAlignment) { _, _ in engine.rebuildRoute() }
+                HStack {
+                    Text("东 / 北偏移（米）")
+                    TextField("东", value: $engine.calibration.eastMeters, format: .number)
+                    TextField("北", value: $engine.calibration.northMeters, format: .number)
+                }.textFieldStyle(.roundedBorder)
+                    .onChange(of: engine.calibration) { _, _ in engine.rebuildRoute() }
+            }.disabled(engine.hasEstablishedPosition)
+
         }
     }
 
     private var controlsSection: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Button("连接会话") {
-                    Task { await connectSession() }
-                }
-                .buttonStyle(.bordered)
-                .disabled(engine.isPlayingOrPaused)
-
-                Button("定位到起点") {
-                    keepAlive.requestPermission()
-                    keepAlive.start { lat, lon in
-                        engine.observeReadbackLocation(latitude: lat, longitude: lon)
-                    }
-                    Task {
-                        await syncSessionAndProxy()
-                        await engine.locateStart()
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(engine.timeline.isEmpty || engine.isPlayingOrPaused)
+        VStack(spacing: 8) {
+            if let finish = engine.estimatedFinish {
+                Text("预计完成 \(finish.formatted(date: .omitted, time: .shortened))")
+                    .font(MobileFonts.regular(12)).foregroundStyle(.secondary)
             }
-
-            HStack {
-                if engine.state == .playing {
-                    Button("暂停") { engine.pause() }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    Button(engine.state == .paused ? "继续回放" : "开始回放") {
-                        keepAlive.requestPermission()
-                        keepAlive.start { lat, lon in
-                            engine.observeReadbackLocation(latitude: lat, longitude: lon)
-                        }
-                        Task {
-                            await syncSessionAndProxy()
-                            engine.startPlayback()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(engine.timeline.isEmpty)
-                }
-
-                Button("恢复真实定位", role: .destructive) {
-                    Task {
-                        await syncSessionAndProxy()
-                        await engine.restoreRealLocation()
-                        keepAlive.stop()
-                    }
-                }
-                .buttonStyle(.bordered)
+            HStack(spacing: 10) {
+                Button("接管定位权限") { Task { await beginLocation(play: false) } }
+                    .buttonStyle(MobileButtonStyle())
+                    .disabled(engine.isPlayingOrPaused || engine.timeline.isEmpty || preparing || engine.state == .restoring)
+                Button(engine.state == .playing ? "暂停" : engine.state == .paused ? "继续回放" : "开始回放") {
+                    if engine.state == .playing { engine.pause() }
+                    else { Task { await beginLocation(play: true) } }
+                }.buttonStyle(MobileButtonStyle(primary: true))
+                    .disabled(engine.timeline.isEmpty || preparing || engine.state == .restoring)
             }
+            Button("重置位置", role: .destructive) { Task { await resetPosition() } }
+                .buttonStyle(MobileButtonStyle()).disabled(preparing || engine.state == .restoring)
         }
     }
 
-    private var preflightTab: some View {
-        NavigationStack {
-            List {
-                ForEach(preflightItems) { item in
-                    HStack {
-                        statusIcon(for: item.status)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.body)
-                            switch item.status {
-                            case .passed:
-                                EmptyView()
-                            case .warning(let detail), .failed(let detail):
-                                Text(detail).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("连接预检")
-            .toolbar {
-                Button("重新检查") {
-                    Task { await refreshPreflight() }
-                }
-            }
+    private func beginLocation(play: Bool) async {
+        guard !preparing else { return }
+        if let problem = engine.configurationProblem { AcceptanceLog.record("startup_blocked", fields: ["reason": "parameters"]); alertMessage = problem; return }
+        guard PairingStore.hasPairing() else { AcceptanceLog.record("startup_blocked", fields: ["reason": "pairing"]); selectedTab = 1; return }
+        if engine.pendingRecord != nil && !engine.hasEstablishedPosition {
+            AcceptanceLog.record("startup_blocked", fields: ["reason": "pending_restore"])
+            alertMessage = "请先重置上次未结束的定位。"; return
         }
+        preparing = true
+        defer { preparing = false }
+        keepAlive.requestPermission()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while keepAlive.authorizationStatus == .notDetermined && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard keepAlive.hasLocationPermission else {
+            alertMessage = "请在系统设置中允许 A Console 使用定位。"; return
+        }
+        if !engine.hasEstablishedPosition && engine.state != .ready {
+            if settings.connectionMode == .amneziaWG { proxy.start() }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            while !(await PreflightChecker.probeLoopback(host: settings.loopbackHost, port: settings.loopbackPort)) {
+                guard ContinuousClock.now < deadline else { selectedTab = 1; await refreshPreflight(); return }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            await connectSession()
+        }
+        guard engine.state == .ready || engine.hasEstablishedPosition else { return }
+        keepAlive.start { lat, lon in engine.observeReadbackLocation(latitude: lat, longitude: lon) }
+        if play && engine.state == .paused { engine.startPlayback(); return }
+        if !play || !engine.hasEstablishedPosition { await engine.locateStart() }
+        if play && engine.state == .atStart { engine.startPlayback() }
+        else if play && engine.state == .finished { engine.startPlayback() }
+    }
+
+    private func resetPosition() async {
+        preparing = true
+        defer { preparing = false }
+        await syncSessionAndProxy()
+        await engine.restoreRealLocation()
+        if engine.state == .ready { keepAlive.stop() }
     }
 
     @ViewBuilder
@@ -505,7 +613,7 @@ public struct MobileRootView: View {
               let argument = args.first(where: { $0.hasPrefix("--acceptance-action=") }) else { return }
         acceptanceActionStarted = true
         let action = String(argument.dropFirst("--acceptance-action=".count))
-        guard ["connect", "restore", "play"].contains(action) else { return }
+        guard ["connect", "restore", "play", "anchor", "pause", "finish"].contains(action) else { return }
         AcceptanceLog.record("acceptance_action", fields: ["action": action])
         acceptanceStatus = "真机测试：等待本机 VPN 握手…"
         AcceptanceLog.record("acceptance_waiting_loopback")
@@ -519,6 +627,11 @@ public struct MobileRootView: View {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
         }
         AcceptanceLog.record("acceptance_loopback_ready")
+        if action == "anchor" {
+            await beginLocation(play: false)
+            AcceptanceLog.record("acceptance_anchor_done", fields: ["holding": engine.state == .atStart])
+            return
+        }
         if action == "restore" {
             acceptanceStatus = "真机测试：恢复真实定位"
             await engine.restoreRealLocation()
@@ -528,7 +641,18 @@ public struct MobileRootView: View {
         }
         acceptanceStatus = "真机测试：验证调试会话"
         await connectSession()
-        guard action == "play", engine.state == .ready else { return }
+        guard engine.state == .ready else { return }
+        if action == "pause" || action == "finish" {
+            keepAlive.start { lat, lon in engine.observeReadbackLocation(latitude: lat, longitude: lon) }
+            await engine.locateStart()
+            guard engine.state == .atStart else { return }
+            engine.startPlayback(fromIndex: action == "finish" ? engine.timeline.count - 1 : 0)
+            try? await Task.sleep(for: .seconds(1))
+            if action == "pause" { engine.pause() }
+            AcceptanceLog.record("acceptance_hold", fields: ["mode": action, "state": String(describing: engine.state)])
+            return
+        }
+        guard action == "play" else { return }
         let durationArgument = args.first(where: { $0.hasPrefix("--acceptance-seconds=") })
         let seconds = durationArgument.flatMap { Int($0.dropFirst("--acceptance-seconds=".count)) } ?? 10800
         guard (30...10800).contains(seconds) else {
@@ -590,6 +714,18 @@ public struct MobileRootView: View {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         engine.loadTrack(from: url, source: .localFile)
+        guard engine.errorMessage == nil else { return }
+        do {
+            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Tracks")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let name = UUID().uuidString + "." + url.pathExtension.lowercased()
+            try FileManager.default.copyItem(at: url, to: directory.appendingPathComponent(name))
+            let previous = UserDefaults.standard.string(forKey: "ac.mobile.savedTrack")
+            UserDefaults.standard.set(name, forKey: "ac.mobile.savedTrack")
+            if let previous, !previous.contains("/"), !previous.contains("..") {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(previous))
+            }
+        } catch { alertMessage = "轨迹已载入，但未能保存供下次启动使用。" }
     }
 
     private func importPairing(_ url: URL) {
@@ -627,34 +763,10 @@ public struct MobileRootView: View {
     }
 }
 
-public struct OnboardingMobileView: View {
-    public init() {}
-
-    public var body: some View {
-        NavigationStack {
-            List {
-                Section("首次准备（仅需连一次电脑）") {
-                    Label("1. 在 Mac / Windows 上使用 A Console 工具导出本机配对文件（.mobiledevicepairing）及可选 DDI 压缩包", systemImage: "1.circle")
-                    Label("2. 通过 AirDrop 或文件 App 传到本机，直接用 A Console 打开或在「设置」中导入，随后删除原配对文件", systemImage: "2.circle")
-                    Label("3. 国区可安装 AmneziaWG；在本 App 设置中共享连接配置，导入 AmneziaWG 并开启，然后返回本 App", systemImage: "3.circle")
-                }
-                Section("户外使用注意事项") {
-                    Text("• 需在「设置 → 隐私与安全性 → 开发者模式」开启开发者模式。")
-                    Text("• 回放期间请保持所选的本机 VPN 开启，并不要在多任务界面划掉本应用。")
-                    Text("• 若设备重启，首次使用需要联网重新挂载开发者磁盘镜像（提前在设置中导入 DDI 缓存包即可单机挂载）。")
-                }
-                Section("撤销凭证") {
-                    Text("配对文件等同于受信任电脑凭证。如需彻底撤销，请前往「设置 → 通用 → 传输或还原 iPhone → 还原 → 还原位置与隐私」。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("使用引导")
-        }
-    }
-}
-
 public struct SettingsMobileView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.mobilePalette) private var palette
+    @AppStorage("ac.mobile.appearance") private var appearance = "system"
     @ObservedObject var settings: MobileSettings
     @ObservedObject var proxy: LoopbackProxyModel
     @Binding var pairingSummary: PairingStore.Summary?
@@ -679,62 +791,85 @@ public struct SettingsMobileView: View {
     public var body: some View {
         NavigationStack {
             Form {
-                Section("配对凭证（仅存本机钥匙串）") {
-                    if let summary = pairingSummary {
-                        Text("\(summary.isRemote ? "Remote Pairing" : "HostID"): \(summary.hostIDMasked)")
-                        Text("大小: \(summary.byteCount) 字节")
-                        Button("替换配对文件", action: onImportPairing)
-                        Button("删除配对文件", role: .destructive) {
-                            try? PairingStore.delete()
-                            pairingSummary = nil
-                        }
+                Section {
+                    if let url = proxy.configurationURL {
+                        ShareLink("共享 AmneziaWG 配置", item: url)
                     } else {
-                        Text("尚未导入配对文件").foregroundStyle(.secondary)
-                        Button("导入 .mobiledevicepairing", action: onImportPairing)
+                        Button("共享 AmneziaWG 配置") { proxy.prepareConfiguration() }
                     }
                 }
-                Section("开发者磁盘镜像（DDI）缓存") {
-                    if let ddi = ddiSummary {
-                        if let build = ddi.productBuildVersion, !build.isEmpty {
-                            Text("镜像版本: \(build)")
-                        }
-                        Text("缓存文件: \(ddi.fileCount) 个（\(ByteCountFormatter.string(fromByteCount: ddi.totalBytes, countStyle: .file))）")
-                        Button("替换 DDI 压缩包 (.zip)", action: onImportDDI)
-                        Button("清除 DDI 缓存", role: .destructive) {
-                            try? DDIStore.clear(at: settings.ddiDirectoryURL)
-                            ddiSummary = nil
-                        }
-                    } else {
-                        Text("尚未缓存 DDI（手机未重启且已挂载时无需此项；导入后支持重启手机单机联网挂载）")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Button("导入 DDI 压缩包 (.zip)", action: onImportDDI)
-                    }
+                Section {
+                    NavigationLink("关于") { MobileAboutView() }
                 }
-                Section("本机连接") {
-                    Picker("连接方式", selection: $settings.connectionMode) {
-                        ForEach(LoopbackMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
+                Section {
+                    DisclosureGroup("开发人员设定") {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("外观").font(MobileFonts.medium())
+                    Picker("主题", selection: $appearance) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                        Text("纯黑").tag("black")
                     }
-                    if settings.connectionMode == .amneziaWG {
-                        Text(proxy.isRunning ? "本机转发已启动" : "本机转发未启动")
-                        if let url = proxy.configurationURL {
-                            ShareLink("共享 AmneziaWG 连接配置", item: url)
-                        }
-                        Link("安装 AmneziaWG（国区）", destination: URL(string: "https://apps.apple.com/cn/app/amneziawg/id6478942365")!)
-                        Text("导入配置并开启连接，再返回本 App。此配置仅连接手机本机，无需服务器或订阅。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if let error = proxy.errorMessage {
-                            Text(error).foregroundStyle(.red)
-                            Button("重试启动本机转发") { proxy.start() }
-                        }
+                            Divider()
+                            Text("配对凭证").font(MobileFonts.medium())
+                            if let summary = pairingSummary {
+                                Text("\(summary.isRemote ? "Remote Pairing" : "HostID"): \(summary.hostIDMasked)")
+                                Text("大小: \(summary.byteCount) 字节")
+                                Button("替换配对文件", action: onImportPairing)
+                                Button("删除配对文件", role: .destructive) {
+                                    try? PairingStore.delete(); pairingSummary = nil
+                                }
+                            } else { Button("导入配对文件", action: onImportPairing) }
+                            Divider()
+                            Text("DDI 缓存").font(MobileFonts.medium())
+                            if let ddi = ddiSummary {
+                                if let build = ddi.productBuildVersion { Text("镜像版本: \(build)") }
+                                Text("缓存文件: \(ddi.fileCount) 个（\(ByteCountFormatter.string(fromByteCount: ddi.totalBytes, countStyle: .file))）")
+                                Button("替换 DDI 压缩包", action: onImportDDI)
+                                Button("清除 DDI 缓存", role: .destructive) {
+                                    try? DDIStore.clear(at: settings.ddiDirectoryURL); ddiSummary = nil
+                                }
+                            } else { Button("导入 DDI 压缩包", action: onImportDDI) }
+                            Divider()
+                            Picker("连接方式", selection: $settings.connectionMode) {
+                                ForEach(LoopbackMode.allCases) { Text($0.title).tag($0) }
+                            }
+                            Link("安装 AmneziaWG（AWG）", destination: URL(string: "https://apps.apple.com/cn/app/amneziawg/id6478942365")!)
+                            Text(proxy.isRunning ? "本机转发已启动" : "本机转发未启动")
+                            if let error = proxy.errorMessage {
+                                Text(error).foregroundStyle(.red)
+                                Button("重试本机转发") { proxy.start() }
+                            }
+                            TextField("回环 IP", text: $settings.loopbackHost)
+                            LabeledContent("设备连接端口", value: "\(settings.loopbackPort)")
+                        }.padding(.vertical, 8)
                     }
-                    TextField("回环 IP", text: $settings.loopbackHost)
-                    LabeledContent("设备连接端口", value: "\(settings.loopbackPort)")
                 }
             }
-            .navigationTitle("设置")
+            .scrollContentBackground(.hidden).background(palette.background)
+            .navigationTitle("设置").mobileInlineTitle()
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.foregroundStyle(palette.text).buttonStyle(.plain) } }
+            .onAppear { if proxy.configurationURL == nil { proxy.prepareConfiguration() } }
         }
+    }
+}
+
+private struct MobileAboutView: View {
+    @Environment(\.mobilePalette) private var palette
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
+    var body: some View {
+        Form {
+            Section {
+                Text("A Console").font(MobileFonts.medium(20))
+                LabeledContent("版本", value: version)
+            }
+            Section("仓库") {
+                Link("GitHub", destination: URL(string: "https://github.com/Seisen8783/A-Console")!)
+                Link("Gitee", destination: URL(string: "https://gitee.com/songxiuyu2077/A-Console")!)
+            }
+        }
+        .scrollContentBackground(.hidden).background(palette.background)
+        .navigationTitle("关于").mobileInlineTitle()
     }
 }
