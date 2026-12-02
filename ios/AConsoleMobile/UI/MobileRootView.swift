@@ -799,6 +799,9 @@ public struct SettingsMobileView: View {
                     }
                 }
                 Section {
+                    NavigationLink("关于") { MobileAboutView() }
+                }
+                Section {
                     DisclosureGroup("开发人员设定") {
                         VStack(alignment: .leading, spacing: 14) {
                             Text("外观").font(MobileFonts.medium())
@@ -849,5 +852,24 @@ public struct SettingsMobileView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .onAppear { if proxy.configurationURL == nil { proxy.prepareConfiguration() } }
         }
+    }
+}
+
+private struct MobileAboutView: View {
+    @Environment(\.mobilePalette) private var palette
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
+    var body: some View {
+        Form {
+            Section {
+                Text("A Console").font(MobileFonts.medium(20))
+                LabeledContent("版本", value: version)
+            }
+            Section("仓库") {
+                Link("GitHub", destination: URL(string: "https://github.com/Seisen8783/A-Console")!)
+                Link("Gitee", destination: URL(string: "https://gitee.com/songxiuyu2077/A-Console")!)
+            }
+        }
+        .scrollContentBackground(.hidden).background(palette.background)
+        .navigationTitle("关于").mobileInlineTitle()
     }
 }

@@ -27,7 +27,7 @@
 2. 安装并打开 A Console。准备工具放入 Documents/device.mobiledevicepairing 的新配对文件会在启动时自动校验、覆盖钥匙串旧凭证，成功后删除明文；通过文件 App 打开配对文件也会直接替换。没有新文件时继续使用已保存凭证。无凭证时默认进入“准备”。
 3. 在准备页安装 AmneziaWG、导出连接配置，通过共享菜单导入 AmneziaWG 并开启，然后返回 A Console。已有配置不必重复导出。
 4. 授予定位权限；检查开发者服务。DDI 已挂载时无需为本次使用重新导入，缺少时按提示导入缓存并联网。
-5. 前往回放。设置中的配对凭证、DDI、连接方式、AWG 安装入口、设备端口统一默认折叠到“开发人员设定”；“共享 AmneziaWG 配置”保持可见。连接方式默认 AmneziaWG。
+5. 前往回放。设置中的配对凭证、DDI、连接方式、AWG 安装入口、设备端口统一默认折叠到“开发人员设定”；“共享 AmneziaWG 配置”保持可见。连接方式默认 AmneziaWG。“关于”菜单单独提供当前版本号及 GitHub、Gitee 仓库链接。
 
 Remote Pairing 文件可由 `ac_bridge_cli pair-remote <USB-UDID> <新建输出路径.mobiledevicepairing>` 生成，普通 Lockdown 导出文件不可代替新系统的 Remote Pairing 文件。首次电脑准备目前仍使用工具，尚未集成成桌面应用的一键向导。手机也不尝试用未确认支持的 URL scheme 自动开启第三方 VPN。
 
