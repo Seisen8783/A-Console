@@ -118,9 +118,11 @@ struct InstallerEngine {
 
     @MainActor
     func terminateRunningInstances(oldBundles: [DetectedApp]) async {
+        let replacing = Set(oldBundles.map { $0.url.standardizedFileURL.resolvingSymlinksInPath() })
         let running = NSWorkspace.shared.runningApplications.filter {
-            guard let id = $0.bundleIdentifier else { return false }
+            guard let id = $0.bundleIdentifier, let url = $0.bundleURL else { return false }
             return Self.targetBundleIDs.contains(id)
+                && replacing.contains(url.standardizedFileURL.resolvingSymlinksInPath())
         }
         for app in running {
             _ = app.terminate()

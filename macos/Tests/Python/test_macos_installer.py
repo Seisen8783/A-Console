@@ -4,6 +4,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -96,6 +97,38 @@ class MacOSInstallerTests(unittest.TestCase):
                 installed_plist = plistlib.load(fp)
             self.assertEqual(installed_plist["CFBundleShortVersionString"], "2.0.66")
             subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(old_main)], check=True)
+
+    def test_temporary_install_keeps_same_bundle_running_elsewhere(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            apps = base / "Applications"
+            apps.mkdir()
+            running = make_bundle(base / "Running" / "A Console.app", "com.unreal.console", "2.0.65", sign=False)
+            source = base / "Running.swift"
+            source.write_text("import AppKit\nlet app = NSApplication.shared\napp.setActivationPolicy(.prohibited)\napp.run()\n")
+            executable = running / "Contents/MacOS/DummyExec"
+            subprocess.run(["/usr/bin/xcrun", "swiftc", str(source), "-o", str(executable)], check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(running)], check=True, capture_output=True)
+            # Launch Services registers this process with NSWorkspace, as a normal installed app.
+            watcher = subprocess.Popen(["/usr/bin/open", "-W", "-n", "-g", str(running)])
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    check = subprocess.run(["/usr/bin/pgrep", "-f", str(executable)], capture_output=True)
+                    if check.returncode == 0:
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(check.returncode, 0, "Fixture app must be running before installation")
+                make_bundle(apps / "Old.app", "com.unreal.console", "2.0.65")
+                payload = make_bundle(base / "Payload/A Console.app", "com.unreal.console", "2.0.72")
+                subprocess.run([str(self.installer_bin), "--headless-install", "--payload", str(payload),
+                                "--applications-dir", str(apps), "--extra-search-dir", str(apps)],
+                               check=True, capture_output=True)
+                self.assertIsNone(watcher.poll(), "Updating a temporary directory must not close an app elsewhere")
+                self.assertEqual(subprocess.run(["/usr/bin/pgrep", "-f", str(executable)], capture_output=True).returncode, 0)
+            finally:
+                subprocess.run(["/usr/bin/pkill", "-f", str(executable)], capture_output=True)
+                watcher.wait(timeout=10)
 
     def test_tampered_payload_aborts_before_deleting_existing_version(self):
         with tempfile.TemporaryDirectory() as root:
