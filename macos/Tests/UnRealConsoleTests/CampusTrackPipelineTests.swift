@@ -11,14 +11,14 @@ final class CampusTrackPipelineTests: XCTestCase {
 
     /// 真实跑动轨迹：Ground20261120105514.kmz 里的「校园跑」KML（644 点）。
     private func loadCampusTrack() throws -> TrackRoute {
-        let url = URL(fileURLWithPath: "/Users/songxiuyu/Downloads/Ground20261120105514.kmz")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path),
-                          "真实轨迹文件不在本机，跳过。")
+        var repo = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { repo = repo.deletingLastPathComponent() }
+        let url = repo.appendingPathComponent("macos/Sources/UnRealConsole/Resources/default-track.kmz")
         return try KMLRoute.load(url)
     }
 
-    func testCampusTrackIsWGS84AndStaysNearPitch() {
-        let route = try! loadCampusTrack()
+    func testCampusTrackIsWGS84AndStaysNearPitch() throws {
+        let route = try loadCampusTrack()
         let center = route.points.reduce(into: (lat: 0.0, lon: 0.0)) { sum, point in
             sum.lat += point.latitude
             sum.lon += point.longitude
@@ -53,8 +53,8 @@ final class CampusTrackPipelineTests: XCTestCase {
                       "归一化后的经度应仍在校园范围内，实际 \(movedLongitude)")
     }
 
-    func testCalibrationMovesTrackTowardPitch() {
-        let route = try! loadCampusTrack()
+    func testCalibrationMovesTrackTowardPitch() throws {
+        let route = try loadCampusTrack()
         let center = route.points.reduce(into: (lat: 0.0, lon: 0.0)) { sum, point in
             sum.lat += point.latitude
             sum.lon += point.longitude
