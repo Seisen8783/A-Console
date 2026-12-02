@@ -798,17 +798,17 @@ public struct SettingsMobileView: View {
                         Button("共享 AmneziaWG 配置") { proxy.prepareConfiguration() }
                     }
                 }
-                Section("外观") {
+                Section {
+                    DisclosureGroup("开发人员设定") {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("外观").font(MobileFonts.medium())
                     Picker("主题", selection: $appearance) {
                         Text("跟随系统").tag("system")
                         Text("浅色").tag("light")
                         Text("深色").tag("dark")
                         Text("纯黑").tag("black")
                     }
-                }
-                Section {
-                    DisclosureGroup("开发人员设定") {
-                        VStack(alignment: .leading, spacing: 14) {
+                            Divider()
                             Text("配对凭证").font(MobileFonts.medium())
                             if let summary = pairingSummary {
                                 Text("\(summary.isRemote ? "Remote Pairing" : "HostID"): \(summary.hostIDMasked)")
