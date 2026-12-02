@@ -117,6 +117,7 @@ public struct MobileRootView: View {
         .task {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-preparation") { selectedTab = 1 }
+            if ProcessInfo.processInfo.arguments.contains("--preview-settings") { showsSettings = true }
             #endif
             AcceptanceLog.record("app_started")
             do {
