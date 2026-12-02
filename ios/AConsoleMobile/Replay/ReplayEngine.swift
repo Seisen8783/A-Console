@@ -308,7 +308,14 @@ public final class ReplayEngine: ObservableObject {
             if state == .playing {
                 startPlayback(fromIndex: lo)
             } else {
-                try? await writePoint(timeline[lo])
+                playbackTask?.cancel()
+                let point = timeline[lo]
+                do { try await writePoint(point) }
+                catch { handleWriteFailure(error); return }
+                let holdingState = state
+                playbackTask = Task { [weak self] in
+                    await self?.runPositionKeepAlive(holding: point, state: holdingState)
+                }
             }
         }
     }
