@@ -16,16 +16,18 @@ targets:
       - path: AConsoleMobile/KeepAlive
       - path: AConsoleMobile/Replay
       - path: AConsoleMobile/UI
-    info:
-      path: AConsoleMobile/Resources/Info.plist
+      - path: licenses
+        buildPhase: resources
+      - path: THIRD_PARTY_NOTICES.txt
+        buildPhase: resources
     settings:
       base:
+        INFOPLIST_FILE: AConsoleMobile/Resources/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_BUNDLE_IDENTIFIER: com.unreal.console.mobile
         PRODUCT_NAME: A Console Mobile
         SWIFT_VERSION: "5.9"
-        CODE_SIGNING_ALLOWED: "NO"
-        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/bridge/include
-        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/bridge/include
+        CODE_SIGN_STYLE: Automatic
         OTHER_LDFLAGS: -lc++
     dependencies:
       - package: TrackCore

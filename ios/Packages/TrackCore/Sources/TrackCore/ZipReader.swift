@@ -13,6 +13,7 @@ public enum ZipReader {
         let crc32: UInt32
         let compressedSize: UInt32
         let uncompressedSize: UInt32
+        let externalAttributes: UInt32
         let localHeaderOffset: UInt32
 
         var decodedName: String {
@@ -21,6 +22,11 @@ public enum ZipReader {
 
         var isEncrypted: Bool {
             (flags & 0x0001) != 0
+        }
+
+        var isSymbolicLink: Bool {
+            let unixMode = (externalAttributes >> 16) & 0o170000
+            return unixMode == 0o120000
         }
 
         func hasASCIISuffix(_ suffix: String) -> Bool {
@@ -72,6 +78,89 @@ public enum ZipReader {
             throw TrackError("KMZ 应包含一个 doc.kml 或唯一的 KML 文件。")
         }
         return try extractEntry(selected, from: archive, limit: maxEntryBytes)
+    }
+
+    /// Safely extracts all regular files from a ZIP archive into `destinationDirectory`
+    /// with streaming decompression, path-traversal protection, symlink rejection, and CRC-32 checks.
+    public static func extractArchive(from url: URL,
+                                      to destinationDirectory: URL,
+                                      maxArchiveBytes: Int = 512 * 1024 * 1024,
+                                      maxTotalBytes: Int = 1024 * 1024 * 1024) throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        if let fileSize = attrs[.size] as? NSNumber, fileSize.intValue > maxArchiveBytes {
+            throw TrackError("压缩包超过大小上限。")
+        }
+        let archive = try Data(contentsOf: url, options: [.mappedIfSafe])
+        guard archive.count <= maxArchiveBytes else {
+            throw TrackError("压缩包超过大小上限。")
+        }
+        try extractArchive(from: archive, to: destinationDirectory, maxTotalBytes: maxTotalBytes)
+    }
+
+    /// Safely extracts all regular files from raw ZIP bytes into `destinationDirectory`.
+    public static func extractArchive(from archive: Data,
+                                      to destinationDirectory: URL,
+                                      maxTotalBytes: Int = 1024 * 1024 * 1024) throws {
+        let entries = try parseCentralDirectory(archive)
+        let fm = FileManager.default
+        try fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        let rootPath = destinationDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+
+        var totalBytes = 0
+        for entry in entries {
+            guard !entry.isEncrypted, !entry.isSymbolicLink else {
+                throw TrackError("压缩包包含加密项或符号链接，拒绝解压。")
+            }
+            let rawName = entry.decodedName
+            if rawName.isEmpty || rawName.hasPrefix("__MACOSX/") {
+                continue
+            }
+            if rawName.hasSuffix("/") && entry.uncompressedSize == 0 {
+                continue
+            }
+            let components = try sanitizeRelativePath(rawName)
+            if components.last == ".DS_Store" {
+                continue
+            }
+            guard entry.uncompressedSize != 0xFFFF_FFFF, entry.compressedSize != 0xFFFF_FFFF else {
+                throw TrackError("压缩包损坏或超过格式上限。")
+            }
+            let entrySize = Int(entry.uncompressedSize)
+            guard totalBytes <= maxTotalBytes - entrySize else {
+                throw TrackError("压缩包解压后总大小超过上限。")
+            }
+            totalBytes += entrySize
+
+            var targetURL = destinationDirectory
+            for component in components {
+                targetURL.appendPathComponent(component, isDirectory: false)
+            }
+            let parentDir = targetURL.deletingLastPathComponent()
+            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            let resolvedParent = parentDir.resolvingSymlinksInPath().standardizedFileURL.path
+            guard resolvedParent == rootPath || resolvedParent.hasPrefix(rootPrefix) else {
+                throw TrackError("压缩包包含非法路径，已拦截。")
+            }
+
+            try streamEntryToFile(entry, from: archive, to: targetURL, maxBytes: entrySize)
+        }
+    }
+
+    private static func sanitizeRelativePath(_ rawName: String) throws -> [String] {
+        guard !rawName.hasPrefix("/"), !rawName.contains("\\"), !rawName.contains("\0") else {
+            throw TrackError("压缩包包含非法路径，已拦截。")
+        }
+        let parts = rawName.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty else {
+            throw TrackError("压缩包包含非法路径，已拦截。")
+        }
+        for part in parts {
+            if part.isEmpty || part == "." || part == ".." {
+                throw TrackError("压缩包包含非法路径，已拦截。")
+            }
+        }
+        return parts
     }
 
     private static func parseCentralDirectory(_ archive: Data) throws -> [Entry] {
@@ -128,6 +217,7 @@ public enum ZipReader {
             let nameLength = Int(readUInt16(archive, at: offset + 28))
             let extraLength = Int(readUInt16(archive, at: offset + 30))
             let commentLength = Int(readUInt16(archive, at: offset + 32))
+            let externalAttributes = readUInt32(archive, at: offset + 38)
             let localOffset = readUInt32(archive, at: offset + 42)
             let nameStart = offset + 46
             let nextOffset = nameStart + nameLength + extraLength + commentLength
@@ -137,7 +227,8 @@ public enum ZipReader {
             let nameBytes = archive.subdata(in: nameStart..<(nameStart + nameLength))
             entries.append(Entry(nameBytes: nameBytes, flags: flags, compressionMethod: method,
                                  crc32: crc, compressedSize: compressedSize,
-                                 uncompressedSize: uncompressedSize, localHeaderOffset: localOffset))
+                                 uncompressedSize: uncompressedSize, externalAttributes: externalAttributes,
+                                 localHeaderOffset: localOffset))
             offset = nextOffset
         }
         return entries
@@ -189,6 +280,116 @@ public enum ZipReader {
             throw TrackError("KMZ 损坏、已加密或无法解压。")
         }
         return output
+    }
+
+    private static func streamEntryToFile(_ entry: Entry,
+                                          from archive: Data,
+                                          to fileURL: URL,
+                                          maxBytes: Int) throws {
+        let localOffset = Int(entry.localHeaderOffset)
+        guard localOffset + 30 <= archive.count,
+              readUInt32(archive, at: localOffset) == localSignature else {
+            throw TrackError("压缩包损坏、已加密或无法解压。")
+        }
+        let localFlags = readUInt16(archive, at: localOffset + 6)
+        guard (localFlags & 0x0001) == 0 else {
+            throw TrackError("压缩包包含加密条目，拒绝解压。")
+        }
+        let localNameLen = Int(readUInt16(archive, at: localOffset + 26))
+        let localExtraLen = Int(readUInt16(archive, at: localOffset + 28))
+        let payloadStart = localOffset + 30 + localNameLen + localExtraLen
+        let payloadEnd = payloadStart + Int(entry.compressedSize)
+        guard payloadStart >= 0, payloadEnd <= archive.count else {
+            throw TrackError("压缩包损坏、已加密或无法解压。")
+        }
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: fileURL.path) {
+            try fm.removeItem(at: fileURL)
+        }
+        guard fm.createFile(atPath: fileURL.path, contents: nil) else {
+            throw TrackError("无法创建解压目标文件。")
+        }
+        let handle = try FileHandle(forWritingTo: fileURL)
+        defer { try? handle.close() }
+
+        let payload = archive.subdata(in: payloadStart..<payloadEnd)
+        var runningCRC: UInt32 = 0xFFFF_FFFF
+        var writtenBytes = 0
+        let chunkSize = 65_536
+
+        switch entry.compressionMethod {
+        case 0:
+            guard payload.count <= maxBytes else {
+                throw TrackError("解压内容超过大小上限。")
+            }
+            var pos = 0
+            while pos < payload.count {
+                let end = min(pos + chunkSize, payload.count)
+                let slice = payload.subdata(in: pos..<end)
+                runningCRC = updateCRC32(runningCRC, with: slice)
+                try handle.write(contentsOf: slice)
+                writtenBytes += slice.count
+                pos = end
+            }
+        case 8:
+            if !(payload.isEmpty && entry.uncompressedSize == 0) {
+                var stream = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>.allocate(capacity: 1),
+                                                dst_size: 0,
+                                                src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
+                                                src_size: 0,
+                                                state: nil)
+                let dummyDst = stream.dst_ptr
+                defer { dummyDst.deallocate() }
+
+                guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+                    throw TrackError("压缩包损坏或解压初始化失败。")
+                }
+                defer { compression_stream_destroy(&stream) }
+
+                let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+                defer { scratch.deallocate() }
+
+                try payload.withUnsafeBytes { rawBuffer in
+                    guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
+                        throw TrackError("压缩包损坏、已加密或无法解压。")
+                    }
+                    stream.src_ptr = base
+                    stream.src_size = payload.count
+
+                    while true {
+                        stream.dst_ptr = scratch
+                        stream.dst_size = chunkSize
+                        let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                        let produced = chunkSize - stream.dst_size
+                        if produced > 0 {
+                            guard writtenBytes + produced <= maxBytes else {
+                                throw TrackError("解压内容超过大小上限。")
+                            }
+                            let chunk = Data(bytesNoCopy: scratch, count: produced, deallocator: .none)
+                            runningCRC = updateCRC32(runningCRC, with: chunk)
+                            try handle.write(contentsOf: chunk)
+                            writtenBytes += produced
+                        }
+                        if status == COMPRESSION_STATUS_END {
+                            break
+                        }
+                        if status == COMPRESSION_STATUS_ERROR || (produced == 0 && stream.src_size == 0) {
+                            throw TrackError("压缩包损坏、已加密或无法解压。")
+                        }
+                    }
+                }
+            }
+        default:
+            throw TrackError("不支持的 ZIP 压缩算法（\(entry.compressionMethod)）。")
+        }
+
+        let finalCRC = runningCRC ^ 0xFFFF_FFFF
+        guard writtenBytes == Int(entry.uncompressedSize), finalCRC == entry.crc32 else {
+            try? handle.close()
+            try? fm.removeItem(at: fileURL)
+            throw TrackError("压缩包文件校验失败（CRC32 不匹配）。")
+        }
     }
 
     private static func inflateRawDeflate(_ compressed: Data, expectedSize: Int, limit: Int) throws -> Data {
@@ -269,11 +470,17 @@ public enum ZipReader {
         return c
     }
 
-    private static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+    private static func updateCRC32(_ initial: UInt32, with data: Data) -> UInt32 {
+        var crc = initial
+        data.withUnsafeBytes { rawBuffer in
+            for byte in rawBuffer {
+                crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+            }
         }
-        return crc ^ 0xFFFF_FFFF
+        return crc
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        updateCRC32(0xFFFF_FFFF, with: data) ^ 0xFFFF_FFFF
     }
 }

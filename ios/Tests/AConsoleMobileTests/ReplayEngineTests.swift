@@ -41,13 +41,14 @@ final class ReplayEngineTests: XCTestCase {
     private final class MockConnector: DeviceBridgeConnecting, @unchecked Sendable {
         var handles: [MockHandle] = []
         var openCalls = 0
+        var ddiMounted = true
 
         func openLoopbackSession(host: String, port: UInt16, pairingPlist: Data, timeout: Duration) async throws -> any DeviceBridgeSessionHandle {
             openCalls += 1
             let handle = MockHandle(info: BridgeDeviceInfo(productVersion: "18.3",
                                                            deviceName: "Test iPhone",
                                                            developerMode: true,
-                                                           ddiMounted: true))
+                                                           ddiMounted: ddiMounted))
             handles.append(handle)
             return handle
         }
@@ -117,5 +118,84 @@ final class ReplayEngineTests: XCTestCase {
         XCTAssertEqual(engine.state, .ready)
         XCTAssertNil(pendingStore.load())
         XCTAssertEqual(connector.handles.last?.clearCalls, 1)
+    }
+
+    @MainActor
+    func testUnmountedDDIWithoutCachedRestoreDirectoryBlocksWithGuidance() async {
+        let connector = MockConnector()
+        connector.ddiMounted = false
+        let session = DeviceSession(connector: connector)
+        let engine = ReplayEngine(session: session, pendingStore: MemoryPendingStore())
+
+        await engine.connect(pairingPlist: Data([1]), configuration: .init(ddiRestoreDirectory: nil))
+        if case let .blocked(message) = engine.state {
+            XCTAssertTrue(message.contains("DDI"))
+        } else {
+            XCTFail("Expected blocked state when DDI is unmounted and uncached, got \(engine.state)")
+        }
+    }
+
+    @MainActor
+    func testUpdatingLapsWhilePausedPreservesPlaybackPosition() async throws {
+        let connector = MockConnector()
+        let session = DeviceSession(connector: connector)
+        let engine = ReplayEngine(session: session, pendingStore: MemoryPendingStore())
+        engine.loadBundledTrack()
+        await engine.connect(pairingPlist: Data([1]), configuration: .init())
+
+        let singleLapCount = engine.timeline.count
+        XCTAssertGreaterThan(singleLapCount, 2)
+
+        engine.startPlayback(fromIndex: 0)
+        await engine.seek(to: engine.totalDuration / 2)
+        engine.pause()
+        let pausedIdx = try XCTUnwrap(engine.pointIndex)
+        let pausedElapsed = engine.elapsed
+
+        engine.lapsInput = "3"
+        engine.rebuildTimeline()
+
+        XCTAssertEqual(engine.pointIndex, pausedIdx)
+        XCTAssertEqual(engine.elapsed, pausedElapsed, accuracy: 0.001)
+        XCTAssertGreaterThan(engine.timeline.count, singleLapCount * 2)
+        XCTAssertEqual(engine.currentLap, 1)
+    }
+
+    @MainActor
+    func testDirectLocateStartAutoConnectsAndInitialFailureDoesNotPollutePendingStore() async {
+        final class FailingOnceConnector: DeviceBridgeConnecting, @unchecked Sendable {
+            var shouldFail = true
+            func openLoopbackSession(host: String, port: UInt16, pairingPlist: Data, timeout: Duration) async throws -> any DeviceBridgeSessionHandle {
+                if shouldFail {
+                    throw BridgeError(code: .unreachable, message: "vpn off")
+                }
+                return MockHandle(info: BridgeDeviceInfo(productVersion: "18.3",
+                                                         deviceName: "Test iPhone",
+                                                         developerMode: true,
+                                                         ddiMounted: true))
+            }
+        }
+
+        let connector = FailingOnceConnector()
+        let pendingStore = MemoryPendingStore()
+        let session = DeviceSession(connector: connector)
+        let engine = ReplayEngine(session: session, pendingStore: pendingStore)
+        engine.loadBundledTrack()
+        await engine.syncSessionConfiguration(pairingPlist: Data([1]), configuration: .init())
+
+        // Initial failure before any point was ever written must NOT mark pendingRestore.
+        await engine.locateStart()
+        XCTAssertNil(pendingStore.load())
+        if case .blocked = engine.state {
+            // expected
+        } else {
+            XCTFail("Expected blocked state on initial unreachable error, got \(engine.state)")
+        }
+
+        // Once VPN is turned on, tapping locateStart directly succeeds without explicit connect().
+        connector.shouldFail = false
+        await engine.locateStart()
+        XCTAssertEqual(engine.state, .atStart)
+        XCTAssertNotNil(pendingStore.load())
     }
 }

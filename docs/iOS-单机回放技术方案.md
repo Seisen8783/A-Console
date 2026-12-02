@@ -5,6 +5,43 @@
 > 前身文档：[iOS 定位模拟方案](iOS-定位模拟方案.md)（USB + pymobiledevice3）、[macOS 定位回放控制台方案](macOS-定位回放控制台方案.md)
 > 适用范围：自有设备上的定位与轨迹开发测试。
 
+## 实施与验收进度（2026-12-02）
+
+以下是当前实施记录；后文的阶段计划和预期不代表已经验收。
+
+### 12 月 2 日 Remote Pairing 修复
+
+- 已修复 iOS CI 的 SHA-256 校验工作目录：校验文件记录的是 IPA 文件名，必须在 `dist/` 内执行。修复提交 `5482155` 的 push CI 已通过。
+- 新增 Remote Pairing 连接：导入远程配对记录后走 `remotepairingd :49152 → pair-verify → TLS-PSK → CDTunnel → RSD → DVT`，避免传统 `:62078` 首次查询被重置。Swift 与 Rust 均验证 Ed25519 密钥长度、对应关系及非空标识，凭证仍只写本机钥匙串；重连只验证已有凭证，不自动重新配对。
+- iPhone 12 / iOS 27.3 上已通过 USB 生成 Remote Pairing 凭证并导入新版 App。无 Wi-Fi（用户确认仅蜂窝）的日志已记录 `session_connected`、`ddi_mounted: true`。该次记录证明会话建立成功；后续写入与回读证据见下条，长时间后台仍未验收。
+- 后续真机验证已完成 60 秒定时回放：60 次成功写入、63 次 CoreLocation 回读，其中 59 次与当前目标点匹配（≤15 米），达到匹配后连续回读为 0 米；启动阶段包含旧位置样本，不能把全部回读概括为零误差。60 秒结束后手机端自动恢复命令成功。
+- 增加 CoreLocation `sourceInformation` 验收字段后再次实测，连续返回 `isSimulatedBySoftware = true` 且与目标点回读误差为 0 米。独立打开苹果地图，已截图确认蓝点从修改前位置移动到校园测试轨迹附近，清除模拟后又回到修改前区域。截图及凭证仅保留在本地验收目录，不提交源码库。
+- 用户要求优先验证定位是否实际改变，并明确暂不进行 3 小时长测；该项仍未验收。此次 USB 保持连接用于安装及日志/截图读取，未做拔线对照。
+- Remote Pairing 默认端口为 49152；设备端口变化后的自动发现尚未实现。iOS 版本与网络兼容性须逐项实测，不承诺所有版本或纯蜂窝场景可用。
+- 上游线索：[SideStore #1698](https://github.com/SideStore/SideStore/issues/1698)、[#1720](https://github.com/SideStore/SideStore/issues/1720) 与 [idevice Remote Pairing API](https://docs.rs/idevice/0.1.68/idevice/remote_pairing/index.html)。上游用户报告只作为排查依据，本项目结论以本机验收日志为准。
+
+生成凭证（首次需要 USB，输出是私密文件，勿提交、上传或分发）：
+
+```sh
+cargo run --manifest-path ios/bridge/Cargo.toml --bin ac_bridge_cli -- pair-remote <USB-UDID> <新建输出路径.mobiledevicepairing>
+```
+
+旧 `export_pairing.py` 仍导出传统 Lockdown 凭证；iOS 26.4+ 的本机连接优先使用上述 Remote Pairing 凭证。
+
+### 先前验收记录
+
+
+- 已实现手机端轨迹导入、回放控制、配对凭证钥匙串存储、DDI 缓存导入、后台定位及待恢复状态处理。
+- 国区替代连接采用 AmneziaWG + App 内 EMProxy，配置仅路由 `10.7.0.1/32`，不覆盖 DNS。LocalDevVPN 保留为可选连接方式。EMProxy 的 AGPL 许可证与组合手机端的分发义务见 `ios/THIRD_PARTY_NOTICES.txt`。
+- 手机端增加调试版验收日志与启动参数入口，直接调用与界面相同的连接、恢复和回放逻辑；计时使用真实经过时间。验收入口不编入 Release。
+- 已增加 IPA 打包、SideStore 源生成及 iOS CI 流程。2026-12-02 本地检查：手机端 Swift 9 项、TrackCore 4 项、Rust 3 项、Python 工具 2 项通过；未签名 Release IPA 已构建并核对 ZIP、校验和、后台权限与许可证资源。此前 CI 尚未确认；12 月 2 日校验路径修复后的 push CI 已通过。
+- 真机为 iPhone 12 / iOS 27.3。A Console Mobile 0.1.0 与 AmneziaWG 3.1.4 已安装，开发者签名已信任，配对凭证和 DDI 缓存已导入。
+- 无 Wi-Fi、状态栏显示 5G 时，本机回环端口 `10.7.0.1:62078` 的 TCP 预检通过；但首次未加密的 lockdown `GetValue(ProductVersion)` 查询收到 `UnexpectedEof`，这是旧 Lockdown 路径的结果，后续 Remote Pairing 会话结果见上节。相同 Rust 协议库在 USB 对照中成功读取 iOS 27.3、开发者模式和 DDI 状态；重新导出的配对凭证与原文件一致。尚未完成 Wi-Fi 对照，不能据端口通过认定单机定位已生效，也不能将当前失败唯一归因于蜂窝网络。
+- 上游 LocalDevVPN 维护者已在 [issue #31](https://github.com/jkcoxson/LocalDevVPN/issues/31) 表示其纯蜂窝限制来自 Apple，关闭为不计划修复。这是相关项目的已知限制，不等于本项目已经实测排除所有 AmneziaWG 路径；当前不承诺纯蜂窝可用。预检界面区分“回环端口（仅 TCP）”与“定位调试会话”，避免把 VPN 已连接误解为定位服务已连接。
+- USB 对照中实际执行恢复真实定位成功。经用户选择，桌面版持续定位会话随后通过界面重置并退出；停止桌面版后复测，手机首次 `GetValue` 仍收到 `ConnectionReset`（OS 54），排除了该次桌面会话并发写入的影响。手机端待恢复标记不因外部恢复而伪造清除。
+- **仍未验收：**完整轨迹回放、至少 3 小时连续后台、锁屏回放、手机重启后的独立 DDI 挂载。锁屏为尽量支持的目标，3 小时后台为必须达到的验收目标。
+- 旧 PR #5 已合并到 `ios-mobile`；后续集成整理在 `codex/ios-loopback-integration`，合并仍由用户完成。未发布手机端安装包，未同步 R2。
+
 ---
 
 ## 0. 结论先行

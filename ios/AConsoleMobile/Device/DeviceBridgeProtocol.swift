@@ -29,10 +29,12 @@ public enum BridgeErrorCode: Int32, Sendable {
 public struct BridgeError: LocalizedError, Sendable {
     public let code: BridgeErrorCode
     public let message: String
+    public let diagnostic: String?
 
-    public init(code: BridgeErrorCode, message: String) {
+    public init(code: BridgeErrorCode, message: String, diagnostic: String? = nil) {
         self.code = code
         self.message = message
+        self.diagnostic = diagnostic
     }
 
     public var errorDescription: String? {

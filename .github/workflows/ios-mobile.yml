@@ -1,0 +1,57 @@
+name: iOS mobile
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios-mobile.yml']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios-mobile.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+      - name: Test Rust ACBridge
+        working-directory: ios/bridge
+        run: cargo test --locked
+      - name: Test TrackCore Swift package
+        working-directory: ios/Packages/TrackCore
+        run: swift test
+      - name: Test AConsoleMobileKit
+        working-directory: ios
+        run: swift test
+      - name: Test iOS Python tooling
+        run: python3 -m unittest discover -s ios/tools -p 'test_*.py'
+      - name: Build ACBridge XCFramework and unsigned IPA
+        run: |
+          chmod +x ios/bridge/build-xcframework.sh ios/build-ipa.sh
+          ./ios/build-ipa.sh --rebuild-bridge
+      - name: Verify unsigned IPA payload and SideStore manifest generation
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" ios/AConsoleMobile/Resources/Info.plist)
+          ipa="dist/A-Console-Mobile-${version}-unsigned.ipa"
+          test -f "$ipa"
+          test -f "$ipa.sha256"
+          (cd "$(dirname "$ipa")" && shasum -a 256 -c "$(basename "$ipa").sha256")
+          python3 ios/tools/generate_sidestore_source.py \
+            --ipa "$ipa" \
+            --version "$version" \
+            --download-url "https://github.com/${{ github.repository }}/releases/download/ios-v${version}/$(basename "$ipa")" \
+            -o dist/apps.json
+          test -f dist/apps.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a-console-mobile-ios
+          path: |
+            dist/A-Console-Mobile-*-unsigned.ipa
+            dist/A-Console-Mobile-*-unsigned.ipa.sha256
+            dist/apps.json

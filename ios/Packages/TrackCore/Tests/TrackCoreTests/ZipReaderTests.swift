@@ -55,6 +55,30 @@ final class ZipReaderTests: XCTestCase {
         XCTAssertThrowsError(try ZipReader.extractPrimaryKML(from: ambiguous))
     }
 
+    func testExtractsArchiveDirectoryAndBlocksTraversal() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("zipreader-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manifest = Data("<plist><dict/></plist>".utf8)
+        let image = Data(repeating: 0xAB, count: 90_000)
+        let validArchive = makeZip(entries: [
+            (name: "Restore/BuildManifest.plist", data: manifest, method: 8, flags: 0),
+            (name: "Restore/Image.dmg", data: image, method: 8, flags: 0),
+            (name: "__MACOSX/.DS_Store", data: Data([1, 2]), method: 0, flags: 0),
+        ])
+        let outDir = tempRoot.appendingPathComponent("out", isDirectory: true)
+        try ZipReader.extractArchive(from: validArchive, to: outDir)
+        XCTAssertEqual(try Data(contentsOf: outDir.appendingPathComponent("Restore/BuildManifest.plist")), manifest)
+        XCTAssertEqual(try Data(contentsOf: outDir.appendingPathComponent("Restore/Image.dmg")), image)
+        XCTAssertFalse(fm.fileExists(atPath: outDir.appendingPathComponent("__MACOSX").path))
+
+        let traversal = makeZip(entries: [
+            (name: "../escaped.txt", data: manifest, method: 0, flags: 0),
+        ])
+        XCTAssertThrowsError(try ZipReader.extractArchive(from: traversal, to: tempRoot.appendingPathComponent("bad", isDirectory: true)))
+    }
+
     // MARK: - Minimal ZIP builder for tests
 
     private func makeZip(entries: [(name: String, data: Data, method: UInt16, flags: UInt16)]) -> Data {

@@ -1,0 +1,16 @@
+A Console Mobile: EMProxy integration
+
+EMProxy is copyright its contributors and licensed under GNU AGPL version 3.
+Source: https://github.com/SideStore/em_proxy
+Pinned revision: 6e117e140ca7cff4ff106bdefa18147552a0e592
+License: licenses/EMProxy-AGPL-3.0.txt
+
+Mobile binaries linking EMProxy must be distributed in compliance with AGPL-3.0,
+including corresponding source and license notices. The repository MIT license
+continues to cover the project's original source; it does not override EMProxy's
+license or the obligations for the combined mobile binary.
+
+The WireGuard keys in the local connection profile are upstream's public
+local-development keys, not credentials for a remote VPN. The UDP listener is
+bound to 127.0.0.1. This relay is not an authentication boundary: lockdown still
+requires the private pairing record, which must remain in the device Keychain.

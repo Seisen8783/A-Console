@@ -15,6 +15,7 @@ path = "src/bin/ac_bridge_cli.rs"
 [dependencies]
 idevice = { version = "0.1.68", default-features = false, features = [
     "rustls",
+    "remote_pairing",
     "rustcrypto",
     "tcp",
     "usbmuxd",
@@ -32,3 +33,8 @@ idevice = { version = "0.1.68", default-features = false, features = [
 plist = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net"] }
 tracing = "0.1"
+em_proxy = { git = "https://github.com/SideStore/em_proxy.git", rev = "6e117e140ca7cff4ff106bdefa18147552a0e592" }
+
+[dev-dependencies]
+base64 = "0.22"
+boringtun = "0.7.1"
