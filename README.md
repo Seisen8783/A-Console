@@ -1,110 +1,108 @@
 # A Console
 
-## macOS 远控开发预览（2.0.59）
+A Console 是面向自有 iPhone 的定位与轨迹回放工具，提供 **macOS 桌面版、Windows 桌面版和 iOS 手机单机版 A Console Mobile**。支持 GPX、KML、KMZ 轨迹预览，以及定位到起点、按配速回放、暂停与继续、时间轴跳转和恢复真实定位。
 
-远控预览源码见 [开发 PR #3](https://github.com/Seisen8783/A-Console/pull/3)，同步 GitHub 和 Gitee 的 `feature/macos-friend-remote` 分支。包含管理员 CF 表单（直接写入 Worker Secrets）、加密好友配置、控制 URL 复制及默认折叠二维码。配对由 Mac 核对允许，无需邮件验证码；硬件封装记录改用本机私有存储，避免登录钥匙串密码弹窗；配置页显示待配对请求，修复确认框被配置窗口遮挡。网页已接入原生 HEVC 连续视频，iPhone 12 / iOS 27.2 实测约 20–30fps，稳定 60fps、iOS 26 和长时间运行仍待验收。
+桌面版通过 USB 连接 iPhone；iOS 版在手机上运行，首次配对和安装需要电脑，完成准备后通过 LocalDevVPN 本机回环连接开发者服务。项目历史名称为 NoReal Console / UnReal Console。
 
-[2.0.59 预览发布页](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.59)。DMG 约 117 MiB，超过 Gitee 单文件 100 MB 限制，**Gitee 的 2.0.59 二进制镜像未完成**；原有稳定安装包和下载说明保持可用。本机代理造成的 1033 已通过限定服务与隧道直连恢复，远控关闭时公网入口不可用。
+## 选择版本
 
-通过 USB 连接自己的测试 iPhone，在 macOS 或 Windows 上预览和回放 GPX、KMZ 或 KML 轨迹。控制台支持定位到轨迹起点、暂停与继续、调整回放配速和圈数，也可以查看预计完成时间。
+| 版本 | 运行环境 | 连接方式 | 获取方式与状态 |
+| --- | --- | --- | --- |
+| macOS | Apple 芯片 Mac，macOS 14+；连接 iOS 17+ iPhone | USB；部分开发分支支持浏览器远控 | [2.0.73 预览发布页](https://github.com/Seisen8783/A-Console/releases/tag/macos-v2.0.73)，含 DMG 与 SHA-256 |
+| Windows | Windows 11 x64；连接 iOS 17.4+ iPhone | USB | [0.1.6 测试版发布页](https://github.com/Seisen8783/A-Console/releases/tag/windows-v0.1.6)，安装包内置 Apple 设备组件 |
+| iOS · A Console Mobile | iPhone，iOS 17.4+，开启开发者模式 | LocalDevVPN 本机回环 | [ios-mobile 源码分支](https://github.com/Seisen8783/A-Console/tree/ios-mobile)，需自行构建并签名安装；暂未查到公开 IPA 发布包 |
 
-手机无需安装额外 App、越狱或开发者账号。本工具用于定位与轨迹的开发测试，其他 App 是否显示模拟位置取决于各自的处理方式。
+以上发布状态核对于 **2026-12-02**。GitHub 与 Gitee 的分支和附件可能不同；macOS 2.0.73 DMG 超过 100 MB，不能将源码同步视为 Gitee 安装包同步完成。各版本仍有真机验收边界，见下文。
 
-## 一、下载 macOS & Windows 版本
+## iOS 手机单机版
 
-- **macOS 2.0.45** · [下载 macOS 安装包（DMG）](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.45/A-Console-2.0.45-macOS.dmg)
-- **Windows 0.1.6 测试版（内置 Apple 设备）** · [下载 Windows x64 安装包（EXE）](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe) · [Gitee 源码及镜像状态](https://gitee.com/songxiuyu2077/A-Console)
+A Console Mobile 使用 SwiftUI 与 MapKit，轨迹处理由 TrackCore 完成，设备连接通过 Rust ACBridge。源码位于独立的 `ios-mobile` 分支，根目录 `main` 的桌面构建命令不会生成 iOS App。
 
-macOS 版适用于 Apple 芯片 Mac、macOS 14 或以上，并需要一台运行 iOS 17 或以上的 iPhone。项目现名为 A Console，历史安装包使用 NoReal Console 或 UnReal Console 名称。
+### 首次准备
 
-Windows 版面向 Windows 11 x64 和 iOS 17.4 或以上。[查看 Windows 安装指南](#四windows-从安装到回放)。0.1.6 对应源码见 [windows-v0.1.6](https://github.com/Seisen8783/A-Console/tree/windows-v0.1.6)。
+1. 从 [ios-mobile 分支](https://github.com/Seisen8783/A-Console/tree/ios-mobile)获取源码，在 Mac 上构建 iOS App，使用自己的签名方案安装到 iPhone。当前工程默认关闭代码签名，真机安装前需要配置签名。
+2. 用 USB 将 iPhone 连接到已信任的 Mac 或 Windows 电脑，解锁手机并确认「信任」。在「设置 → 隐私与安全性 → 开发者模式」开启开发者模式，按提示重启并确认。
+3. 在该分支根目录运行配对导出工具（需要 uv；Windows 还需正常工作的 Apple 设备组件）：
 
-## 二、实现原理
+   ```bash
+   uvx --from pymobiledevice3==11.61.0 --python 3.14 python ios/tools/export_pairing.py
+   ```
 
-1. **解析轨迹。** 控制台读取 GPX、KML 或 KMZ 中的坐标，并根据轨迹时间戳或设定配速安排回放进度。
-2. **建立 USB 会话。** macOS 和 Windows 版共用基于 `pymobiledevice3` 的设备桥接程序，通过 USB 连接已信任此电脑、且已开启开发者模式的 iPhone，访问 iOS 的 DVT 定位模拟服务。
-3. **回放与恢复。** 播放时，桥接程序依次向定位模拟服务发送坐标。点击「重置位置」或「恢复真实定位」时，控制台请求清除模拟位置。
+4. 将生成的 `.mobiledevicepairing` 文件传到自己的 iPhone，在 A Console Mobile「设置」中导入。文件等同于受信任电脑凭证，导入后妥善清理传输副本，不要上传仓库。
+5. 安装并开启 LocalDevVPN，回到 App 执行预检。设备重启后的首次连接可能需要联网准备开发者磁盘镜像；网络和系统条件以预检结果为准。
 
-更多细节见 [iOS 定位模拟方案](docs/iOS-定位模拟方案.md)。
+### 导入与回放
 
-## 三、macOS 从安装到回放
+1. 选择内置轨迹或「导入文件」，载入 GPX、KML、KMZ，核对地图预览及坐标基准。
+2. 设置配速、圈数或目标公里数，点击「连接会话」。
+3. 点击「定位到起点」，核对位置后点击「开始回放」。过程中可暂停、继续及跳转。
+4. 保持 LocalDevVPN 开启，不要在多任务界面划掉 App。结束后点击「恢复真实定位」，并在手机上确认；若有待恢复记录，重新建立会话后完成恢复。
 
-### 1. 安装控制台
+单机版已有轨迹解析、回放状态机、配对凭证存储和设备桥接实现。**后台、锁屏、纯蜂窝及长时间回放仍需结合真机验收，不能仅凭源码或构建通过认定持续可用。** 设计目标、系统限制和验收项目见 [iOS 单机回放技术方案](https://github.com/Seisen8783/A-Console/blob/ios-mobile/docs/iOS-单机回放技术方案.md)。
 
-1. 点击上方的新版 DMG 链接，等待下载完成。
-2. 在 Mac 的「下载」文件夹中双击 `A-Console-2.0.45-macOS.dmg`。
-3. 把窗口里的 **A Console.app** 拖到 **Applications（应用程序）** 文件夹图标上。
-4. 打开访达，在左侧点击「应用程序」，找到并打开已安装的应用。
-5. 如果 Mac 提示无法验证开发者，这是因为安装包使用临时签名，尚未经过 Apple 公证。确认文件来自本仓库后，可按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在系统设置中选择是否打开。
+### 从源码构建 iOS App
 
-### 2. 离线启动
+在 Mac 上准备 Xcode、XcodeGen、Rust 工具链，并检出 `ios-mobile`：
 
-安装包内置 Python、USB 设备桥接依赖和便携版 uv，USB 连接使用 macOS 自带的服务。首次打开应用和刷新 USB 设备列表可离线完成。定位模拟优先使用设备上已启用的开发者服务，再检查兼容的本机开发者镜像。缺少镜像或需要 Apple 个性化授权时可能需要联网。
+```bash
+git clone --branch ios-mobile https://github.com/Seisen8783/A-Console.git
+cd A-Console
+rustup target add aarch64-apple-ios
+bash ios/bridge/build-xcframework.sh
+cd ios
+xcodegen generate
+open AConsoleMobile.xcodeproj
+```
 
-### 3. 准备并连接 iPhone
+在 Xcode 中配置开发团队和签名，选择自己的 iPhone 构建安装。工程链接 `ios/bridge/build/ACBridge.xcframework`，因此应先构建 Rust 桥接库。更多实现细节见 [iOS 源码目录](https://github.com/Seisen8783/A-Console/tree/ios-mobile/ios)。
 
-1. 使用支持数据传输的 USB 数据线将 iPhone 连接到 Mac。
-2. 解锁 iPhone。如果手机询问是否信任此电脑，点击「信任」并输入锁屏密码。
-3. 在 iPhone 打开「设置 → 隐私与安全性 → 开发者模式」，开启后按提示重启并确认。若看不到此选项，请先在 Mac 的 Xcode 设备窗口确认手机已配对，详见 [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)。
-4. 回到控制台，在「USB 设备」旁点击刷新按钮，然后选择你的 iPhone。
+## macOS 桌面版
 
-### 4. 选择并回放轨迹
+1. 从上方发布页获取 DMG，打开后按镜像内说明安装。首次打开遇到系统验证提示时，参照 [Apple 官方说明](https://support.apple.com/zh-cn/102445)处理。
+2. USB 连接 iPhone，解锁并信任电脑，开启手机开发者模式；刷新设备列表并选择手机。
+3. 使用内置轨迹或导入 GPX、KML、KMZ。默认先用 WGS-84，核对预览位置，再按文件实际基准调整。
+4. 点击「接管定位权限」定位到起点，设置配速和圈数或公里数，再点击「开始回放」。
+5. 使用完毕点击「重置位置」，在手机上确认真实定位已恢复。更新应用前先停止回放、重置定位并关闭远控。
 
-1. 「轨迹来源」默认使用内置轨迹。要使用自己的轨迹，选择「本地导入」，然后选择 GPX、KML 或 KMZ 文件；也可以直接把文件拖入预览区域。
-2. 默认坐标基准为 **WGS-84**，上报口径为 **原样**。如果你确定导入文件使用其他坐标基准，再在侧栏修改；不确定时先用默认值检查位置。
-3. 点击「**接管定位权限**」，等待状态提示已定位到起点，再在手机上检查起点。
-4. 根据需要设置配速和「总圈数」或「公里数」，点击「**开始回放**」。右侧显示轨迹进度和预计完成时间。
-5. 回放中可点击「暂停」，需要时调整可编辑的配速或圈数，有效设置会自动同步并更新总时长，再点击「继续回放」；也可以拖动时间轴跳转。回放结束后，控制台会尝试把位置移回起点。
-6. 使用完毕后，点击「**重置位置**」，向 iPhone 发送恢复真实定位的请求。如果连接中断或状态显示待确认，请重新连接同一台 iPhone 后再重试，并在手机上检查位置。
+安装包内置 Python 和设备桥接依赖；开发者镜像准备或个性化授权可能需要联网。回放期间保持 USB 连接，断线后重新连接原手机再恢复定位。
 
-回放期间请保持 USB 连接。开发者服务连接短暂中断时，控制台会尝试重连同一台 iPhone，从中断处继续。如果重连失败，请检查数据线、解锁手机后重新连接。配速、轨迹数据和手机定位精度也可能影响实际显示。
+部分 macOS 开发分支提供浏览器配对、网页画面及远控、外观设置和加密配置备份。功能随版本变化，具体以对应发布说明为准；[远控分支](https://github.com/Seisen8783/A-Console/tree/feature/macos-friend-remote)包含部署资料。手机浏览器远控依赖 Mac 运行，与 A Console Mobile 是两种使用方式。
 
-## 四、Windows 从安装到回放
+## Windows 桌面版
 
-Windows 版为测试版，目标环境为 **Windows 11 x64** 和 **iOS 17.4 或以上**，通过 USB 连接。Windows 构建、28 项自动化测试、EXE 安装启动和内置 Apple 设备的安装验证已通过。Apple 设备的首次安装与重复安装在出站阻断规则下通过；Windows 与 iPhone 的完整真机流程仍待验收。
+1. 从上方 0.1.6 发布页获取 x64 EXE。安装时保留 **Install bundled Apple Devices (offline)** 选项；已安装且正常工作的 Apple 设备组件会跳过。
+2. USB 连接 iPhone，解锁、信任电脑并开启开发者模式。点击「刷新 USB」选择手机。
+3. 导入轨迹或使用默认轨迹，设置坐标基准、配速和圈数。点击「定位到起点」，核对后开始回放。
+4. 使用完毕点击「恢复真实定位」。若 USB 已断开，重新连接同一台手机后重试并确认。
 
-### 1. 安装控制台和 USB 组件
+0.1.6 已完成构建、自动化测试和安装流程验证，**Windows 与 iPhone 的完整真机回放流程仍待验收**。详细步骤见 [Windows 说明](windows/README.md)，对应版本源码见 [windows-v0.1.6](https://github.com/Seisen8783/A-Console/tree/windows-v0.1.6)。
 
-1. [下载 A Console 0.1.6 Windows x64 安装包](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe)。此版内置「Apple 设备（Apple Devices）」正式安装包及依赖。安装向导默认勾选 **Install bundled Apple Devices (offline)**，无需联网或 WinGet；已安装且正常的 Apple 设备会跳过。
-2. 如曾跳过 Apple 设备，请重新运行 EXE 并勾选该选项。安装失败可在向导中重试。静默部署完成后，请以目标用户身份运行安装目录内的 `install-apple-devices.ps1`。
-3. 安装包内置 Python、设备桥接依赖和便携版 uv。安装器仅在 PATH 中找不到 uv 时将其放入 A Console 自己的工具目录。
-4. 旧版 [0.1.5 EXE](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.5/A-Console-0.1.5-Windows-x64.exe) 未内置 Apple 设备；使用旧版时请另行从 Microsoft Store 安装 Apple 设备。
+## 实现原理
 
-### 2. 连接 iPhone
+轨迹文件先经过坐标基准转换与时间线生成，再按回放进度向 iPhone 开发者定位服务发送坐标。桌面版使用 USB 与 `pymobiledevice3`，iOS 版使用 LocalDevVPN 与 Rust ACBridge；两条链路均调用系统开发者定位模拟服务。
 
-1. 使用支持数据传输的 USB 线连接 Windows 电脑和 iPhone。解锁手机，轻点「信任」，按提示输入锁屏密码。
-2. 在 iPhone 上进入「设置 → 隐私与安全性 → 开发者模式」，开启后按提示重启并确认。若看不到该开关，见 [Windows 控制台说明](windows/README.md)。
-3. 在 A Console 点击「刷新 USB」，从列表选择你的 iPhone。首次连接开发者服务可能要联网准备开发者镜像。
+桌面使用方式无需在 iPhone 安装 A Console；手机单机方式需要安装 A Console Mobile。其他 App 如何显示模拟位置取决于其自身处理方式。本工具用于自有设备的定位与轨迹开发测试。
 
-### 3. 导入并回放轨迹
+## 桌面源码与文档
 
-1. 启动后会自动预览内置默认轨迹。也可以点击「导入 GPX / KML / KMZ」或拖入轨迹文件，点击「默认轨迹」即可切回。可以用 [20 秒测试轨迹](macos/Tests/Fixtures/sample.gpx) 试跑。GPX 回放需要完整时间戳，缺少时间戳的 KML/KMZ 按设定配速生成时间。
-2. 按需设置坐标基准、配速、圈数或目标距离。请在开始回放前完成这些设置。
-3. 点击「定位到起点」，在 iPhone 上核对位置，再点「开始回放」。回放期间保持 USB 连接，可暂停、继续或拖动时间轴跳转。
-4. 回放结束后会返回轨迹起点。使用完毕后点击「恢复真实定位」，并在 iPhone 上确认。若 USB 已断开，重新连接原 iPhone 再执行恢复。
-
-## 更多信息
-
-- [控制台详细说明](macos/README.md)
-- [20 秒测试轨迹](macos/Tests/Fixtures/sample.gpx)
-- [控制台方案与实现](docs/macOS-定位回放控制台方案.md)
-- [iOS 定位模拟方案](docs/iOS-定位模拟方案.md)
-- [历史 macOS 2.0.36 安装包](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.36/UnReal-Console-2.0.36-macOS.dmg)
-- [历史 macOS 0.2.0 发布页](https://github.com/Seisen8783/A-Console/releases/tag/macos-v0.2.0)
-- [历史 Android 版本](https://github.com/Seisen8783/A-Console/releases/tag/v1.0)
-
-## 从源码构建
+桌面主分支提供以下 macOS 构建与检查入口：
 
 ```bash
 ./macos/build-app.sh
 swift test --package-path macos
 "macos/build/A Console.app/Contents/Resources/python/bin/python3" -I -B -m unittest discover -s macos/Tests/Python -v
+./macos/build-dmg.sh
 ```
 
-运行 `./macos/build-dmg.sh` 可生成带 Finder 布局的 DMG。构建产物位于 `macos/build/A Console.app`。每次构建会递增仓库根目录中的 `VERSION`。
+构建产物位于 `macos/build/`，构建脚本会递增 `VERSION`。开发功能分布在对应分支，下载某个版本时应查看该发布标签的源码与说明。
 
-维护者发布桌面安装包时，使用[双平台发布流程](docs/desktop-release.md)将同一份安装包和 SHA-256 上传到 GitHub 与 Gitee。
+- [macOS 详细说明](macos/README.md)
+- [20 秒测试轨迹](macos/Tests/Fixtures/sample.gpx)
+- [桌面 iOS 定位模拟方案](docs/iOS-定位模拟方案.md)
+- [macOS 控制台方案](docs/macOS-定位回放控制台方案.md)
+- [桌面安装包发布流程](docs/desktop-release.md)
+- [GitHub 仓库](https://github.com/Seisen8783/A-Console) · [Gitee 仓库](https://gitee.com/songxiuyu2077/A-Console)
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+[MIT](LICENSE)。
