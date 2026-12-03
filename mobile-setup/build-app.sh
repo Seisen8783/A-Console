@@ -15,7 +15,7 @@ stage=$(mktemp -d "$output_dir/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/A Console 手机安装助手.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin"
-xcrun swiftc -parse-as-library -O -framework SwiftUI -framework AppKit \
+xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -O -framework SwiftUI -framework AppKit \
     "$setup_dir/SetupApp.swift" -o "$app/Contents/MacOS/MobileSetup"
 cp "$setup_dir/backend.py" "$setup_dir/config.json" "$setup_dir/README.md" "$app/Contents/Resources/"
 cp "$setup_dir/Setup.icns" "$app/Contents/Resources/Setup.icns"

@@ -19,10 +19,10 @@ class BackendTests(unittest.TestCase):
             profiles = home / "Library/Developer/Xcode/UserData/Provisioning Profiles"
             profiles.mkdir(parents=True)
             (profiles / "test.mobileprovision").touch()
-            profile = plistlib.dumps({"TeamIdentifier": ["5L2HJJQ7Y5"], "Entitlements": {
-                "application-identifier": "5L2HJJQ7Y5.com.unreal.console.mobile"}})
+            profile = plistlib.dumps({"TeamIdentifier": ["TEAM000001"], "Entitlements": {
+                "application-identifier": "TEAM000001.com.unreal.console.mobile"}})
             with patch.object(Path, "home", return_value=home), patch.object(backend.subprocess, "check_output", return_value=profile):
-                self.assertEqual(backend.find_team(), "5L2HJJQ7Y5")
+                self.assertEqual(backend.find_team(), "TEAM000001")
 
     def test_unrelated_profile_does_not_select_team(self):
         with tempfile.TemporaryDirectory() as tmp:

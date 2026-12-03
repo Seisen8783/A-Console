@@ -162,7 +162,7 @@ struct SetupView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }.background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
             HStack {
-                Text("手机端的 VPN、配对文件与定位设置仍在手机 App 内完成。").font(.caption).foregroundStyle(.secondary)
+                Text("安装包不包含个人配置；配对文件与 VPN 请在手机内手动导入。").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("查看详细日志") { NSWorkspace.shared.open(model.cache.appendingPathComponent("latest.log")) }
             }
