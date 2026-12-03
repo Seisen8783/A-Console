@@ -15,10 +15,12 @@ stage=$(mktemp -d "$output_dir/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/A Console 手机安装助手.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin"
+swift "$setup_dir/make_icon.swift" "$stage/Setup.iconset"
+iconutil -c icns "$stage/Setup.iconset" -o "$stage/Setup.icns"
 xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -O -framework SwiftUI -framework AppKit \
     "$setup_dir/SetupApp.swift" -o "$app/Contents/MacOS/MobileSetup"
 cp "$setup_dir/backend.py" "$setup_dir/config.json" "$setup_dir/README.md" "$app/Contents/Resources/"
-cp "$setup_dir/Setup.icns" "$app/Contents/Resources/Setup.icns"
+cp "$stage/Setup.icns" "$app/Contents/Resources/Setup.icns"
 ditto "$repo_dir/ios/licenses" "$app/Contents/Resources/licenses"
 cp "$repo_dir/ios/THIRD_PARTY_NOTICES.txt" "$app/Contents/Resources/"
 cp "$repo_dir/LICENSE" "$app/Contents/Resources/licenses/A-Console-MIT.txt"
@@ -46,7 +48,7 @@ with (app/'Contents/Info.plist').open('wb') as f:
     plistlib.dump({
       'CFBundleExecutable':'MobileSetup', 'CFBundleIdentifier':'com.unreal.console.mobile-setup',
       'CFBundleName':'A Console 手机安装助手', 'CFBundleDisplayName':'A Console 手机安装助手',
-      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':config['setupVersion'], 'CFBundleVersion':'2',
+      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':config['setupVersion'], 'CFBundleVersion':'3',
       'CFBundleIconFile':'Setup',
       'LSMinimumSystemVersion':'14.0', 'NSHighResolutionCapable':True,
       'NSHumanReadableCopyright':'A Console',
