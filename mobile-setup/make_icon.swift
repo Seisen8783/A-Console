@@ -70,9 +70,9 @@ func makeIcon(size: Int) -> NSBitmapImageRep {
     // AppKit uses a bottom-left origin: rotate the upward jaw +45 degrees.
     NSGraphicsContext.saveGraphicsState()
     let badgeTransform = NSAffineTransform()
-    badgeTransform.translateX(by: 380 * scale, yBy: 145 * scale)
+    badgeTransform.translateX(by: 285 * scale, yBy: 235 * scale)
     badgeTransform.rotate(byDegrees: 45)
-    badgeTransform.scale(by: 1.5 * scale)
+    badgeTransform.scale(by: 3.0 * scale)
     badgeTransform.concat()
     let wrench = NSBezierPath()
     wrench.move(to: NSPoint(x: -24, y: 12))
