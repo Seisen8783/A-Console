@@ -19,22 +19,34 @@ xcrun swiftc -parse-as-library -O -framework SwiftUI -framework AppKit \
     "$setup_dir/SetupApp.swift" -o "$app/Contents/MacOS/MobileSetup"
 cp "$setup_dir/backend.py" "$setup_dir/config.json" "$setup_dir/README.md" "$app/Contents/Resources/"
 cp "$setup_dir/Setup.icns" "$app/Contents/Resources/Setup.icns"
+ditto "$repo_dir/ios/licenses" "$app/Contents/Resources/licenses"
+cp "$repo_dir/ios/THIRD_PARTY_NOTICES.txt" "$app/Contents/Resources/"
+cp "$repo_dir/LICENSE" "$app/Contents/Resources/licenses/A-Console-MIT.txt"
+# Keep the bundled generator's license alongside the executable.
+xcodegen_license=$(python3 - "$xcodegen_path" <<'PY'
+import pathlib, sys
+print(pathlib.Path(sys.argv[1]).resolve().parent.parent/'LICENSE')
+PY
+)
+cp "$xcodegen_license" "$app/Contents/Resources/licenses/XcodeGen-MIT.txt"
 ditto "$python_runtime" "$app/Contents/Resources/python"
 ditto "$bridge_path" "$app/Contents/Resources/ACBridge.xcframework"
 cp "$xcodegen_path" "$app/Contents/Resources/bin/xcodegen"
 bridge_tree=$(git -C "$repo_dir" rev-parse HEAD:ios/bridge)
-python3 - "$app" "$bridge_tree" <<'PY'
+source_commit=$(git -C "$repo_dir" rev-parse HEAD)
+python3 - "$app" "$bridge_tree" "$source_commit" <<'PY'
 import json, pathlib, plistlib, sys
 app = pathlib.Path(sys.argv[1])
 config_path = app/'Contents/Resources/config.json'
 config = json.loads(config_path.read_text())
 config['bridgeTree'] = sys.argv[2]
+config['bridgeSource'] = 'https://github.com/Seisen8783/A-Console/tree/' + sys.argv[3] + '/ios/bridge'
 config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2))
 with (app/'Contents/Info.plist').open('wb') as f:
     plistlib.dump({
       'CFBundleExecutable':'MobileSetup', 'CFBundleIdentifier':'com.unreal.console.mobile-setup',
       'CFBundleName':'A Console 手机安装助手', 'CFBundleDisplayName':'A Console 手机安装助手',
-      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':'1.0.0', 'CFBundleVersion':'1',
+      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':config['setupVersion'], 'CFBundleVersion':'2',
       'CFBundleIconFile':'Setup',
       'LSMinimumSystemVersion':'14.0', 'NSHighResolutionCapable':True,
       'NSHumanReadableCopyright':'A Console',
