@@ -1,0 +1,35 @@
+# A Console 手机安装助手
+
+Mac 上的独立窗口，将 iPhone 开发者模式引导、手机端更新、开发签名和安装放在一起。装好后双击应用即可操作，无需 Codex 或终端。
+
+## 使用
+
+1. 用 USB 数据线连接 iPhone，解锁并信任 Mac。
+2. 打开「A Console 手机安装助手」，选择手机，点击「准备并安装最新版」。
+3. 如果开发者模式关闭，工具会显示其设置开关。请在 iPhone「设置 → 隐私与安全性 → 开发者模式」开启，按提示重启并确认。工具最多等待 10 分钟，且只等待所选设备。
+4. 工具从 GitHub 获取 `codex/ios-startup-and-background` 分支最新源码；失败时尝试 Gitee 的同名分支。界面显示实际提交号。双端都失败则停止，不会把旧缓存称为最新版。
+5. 自动编译、用本机 Apple 开发签名安装，并查询手机应用列表确认安装。若出现开发者信任提示，在「设置 → 通用 → VPN 与设备管理」完成。
+
+开发者模式的重启与手机确认需要手动完成。这个工具不配置手机端 VPN、配对文件或定位任务，不会自动开始定位。
+
+## 本机条件
+
+- macOS 14+；安装并打开过 `/Applications/Xcode.app`，接受 Xcode 协议，在 Settings → Accounts 登录 Apple ID。
+- 本机具备 Apple Development 签名证书。工具从手机端的 provisioning profile 识别真实 Team ID；多个团队时可在界面填写。
+- 手机端签名过期后，用此工具重新安装。有效期按实际签名描述文件显示，不保证永久有效。
+- 自带 Python / pymobiledevice3、XcodeGen 和当前版本桥接库。未来桥接源码变化时，需要本机 Rust 工具链和 iOS 编译目标，工具会重新编译。
+- 后台需要访问 GitHub 或 Gitee 取得源码。更新分支在随应用打包的 `config.json` 中明确指定；这是当前手机端开发版，不代表已发布稳定版。
+
+缓存、构建产物、签名有效期和详细日志位于 `~/Library/Application Support/A Console Mobile Setup/`，仅本机用户可访问。源码与应用包不包含 Apple ID 密码、证书私钥、设备配对凭证或个人签名描述文件。签名由 Xcode/钥匙串处理。
+
+## 构建
+
+```sh
+PYTHON_RUNTIME='/path/to/standalone-python-with-pymobiledevice3' \
+BRIDGE_PATH='/path/to/matching/ACBridge.xcframework' \
+./mobile-setup/build-app.sh
+```
+
+`BRIDGE_PATH` 必须由当前提交的 `ios/bridge` 构建。输出 `mobile-setup/dist/A Console 手机安装助手.app`，本地临时签名。发行给其他 Mac 时应另做 Developer ID 签名与公证。
+
+验证：`python3 -m unittest discover -s mobile-setup -p 'test_*.py'`。手机断开时可用打包后的 `python/bin/python3 backend.py prepare` 验证更新、编译和签名；USB 安装与手机重启需实际设备验收。

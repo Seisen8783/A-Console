@@ -1,0 +1,95 @@
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import plistlib
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+spec = importlib.util.spec_from_file_location("backend", Path(__file__).with_name("backend.py"))
+backend = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backend)
+
+
+class BackendTests(unittest.TestCase):
+    def test_team_uses_profile_team_not_certificate_common_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            profiles = home / "Library/Developer/Xcode/UserData/Provisioning Profiles"
+            profiles.mkdir(parents=True)
+            (profiles / "test.mobileprovision").touch()
+            profile = plistlib.dumps({"TeamIdentifier": ["5L2HJJQ7Y5"], "Entitlements": {
+                "application-identifier": "5L2HJJQ7Y5.com.unreal.console.mobile"}})
+            with patch.object(Path, "home", return_value=home), patch.object(backend.subprocess, "check_output", return_value=profile):
+                self.assertEqual(backend.find_team(), "5L2HJJQ7Y5")
+
+    def test_unrelated_profile_does_not_select_team(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            profiles = home / "Library/Developer/Xcode/UserData/Provisioning Profiles"
+            profiles.mkdir(parents=True)
+            (profiles / "other.mobileprovision").touch()
+            profile = plistlib.dumps({"TeamIdentifier": ["OTHER00000"], "Entitlements": {
+                "application-identifier": "OTHER00000.com.example.other"}})
+            with patch.object(Path, "home", return_value=home), patch.object(backend.subprocess, "check_output", return_value=profile):
+                with self.assertRaisesRegex(RuntimeError, "Team ID"):
+                    backend.find_team()
+
+    def test_failed_update_preserves_cache_and_never_builds_stale_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "source").mkdir()
+            marker = cache / "source/old-version"
+            marker.touch()
+            with patch.object(backend, "CACHE", cache), patch.object(backend, "run", side_effect=RuntimeError("network failed")), patch.object(backend, "emit"):
+                with self.assertRaisesRegex(RuntimeError, "无法取得最新版本"):
+                    backend.latest_source()
+                self.assertTrue(marker.exists())
+
+    def test_update_falls_back_to_second_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            clones = []
+
+            def fake_run(args, **kwargs):
+                if "clone" in args:
+                    clones.append(args[-2])
+                    if len(clones) == 1:
+                        raise RuntimeError("github unavailable")
+                    Path(args[-1]).mkdir()
+
+            with patch.object(backend, "CACHE", cache), patch.object(backend, "run", side_effect=fake_run), patch.object(backend, "output", return_value="abcdef\n"), patch.object(backend, "emit"):
+                source, commit = backend.latest_source()
+                self.assertEqual(clones, backend.CONFIG["repositories"])
+                self.assertTrue(source.is_dir())
+                self.assertEqual(commit, "abcdef")
+
+    def test_reveal_checks_and_closes_selected_device(self):
+        client = MagicMock()
+        client.get_developer_mode_status = AsyncMock(return_value=True)
+        client.close = AsyncMock()
+        with patch.object(backend, "connect", new=AsyncMock(return_value=client)) as connect:
+            self.assertTrue(asyncio.run(backend.developer("selected-udid", reveal=True)))
+            connect.assert_awaited_once_with("selected-udid")
+            client.close.assert_awaited_once()
+
+    def test_install_does_not_proceed_when_target_mode_is_off(self):
+        with patch.object(backend, "developer", new=AsyncMock(return_value=False)) as status, patch.object(backend, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "未开启"):
+                backend.install(Path("App.app"), "selected-udid")
+            status.assert_awaited_once_with("selected-udid")
+            run.assert_not_called()
+
+    def test_installer_does_not_report_success_without_device_confirmation(self):
+        with patch.object(backend, "developer", new=AsyncMock(return_value=True)), patch.object(backend, "progress"):
+            def fake_run(args, **kwargs):
+                if "--json-output" in args:
+                    args[args.index("--json-output") + 1].write_text(json.dumps({"result": {"apps": []}}))
+            with patch.object(backend, "run", side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, "未能在设备应用列表确认"):
+                    backend.install(Path("App.app"), "selected-udid")
+
+
+if __name__ == "__main__":
+    unittest.main()

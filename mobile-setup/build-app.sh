@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+setup_dir=$(cd "$(dirname "$0")" && pwd)
+repo_dir=$(cd "$setup_dir/.." && pwd)
+output_dir="${OUTPUT_DIR:-$setup_dir/dist}"
+python_runtime="${PYTHON_RUNTIME:-/Applications/A Console.app/Contents/Resources/python}"
+bridge_path="${BRIDGE_PATH:-$repo_dir/ios/bridge/build/ACBridge.xcframework}"
+xcodegen_path=$(command -v xcodegen)
+if [ ! -x "$python_runtime/bin/python3" ] || [ ! -d "$bridge_path" ]; then
+    echo 'Set PYTHON_RUNTIME to a standalone Python with pymobiledevice3 and BRIDGE_PATH to the matching ACBridge.xcframework.' >&2
+    exit 1
+fi
+mkdir -p "$output_dir"
+stage=$(mktemp -d "$output_dir/.stage.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/A Console 手机安装助手.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin"
+xcrun swiftc -parse-as-library -O -framework SwiftUI -framework AppKit \
+    "$setup_dir/SetupApp.swift" -o "$app/Contents/MacOS/MobileSetup"
+cp "$setup_dir/backend.py" "$setup_dir/config.json" "$setup_dir/README.md" "$app/Contents/Resources/"
+cp "$setup_dir/Setup.icns" "$app/Contents/Resources/Setup.icns"
+ditto "$python_runtime" "$app/Contents/Resources/python"
+ditto "$bridge_path" "$app/Contents/Resources/ACBridge.xcframework"
+cp "$xcodegen_path" "$app/Contents/Resources/bin/xcodegen"
+bridge_tree=$(git -C "$repo_dir" rev-parse HEAD:ios/bridge)
+python3 - "$app" "$bridge_tree" <<'PY'
+import json, pathlib, plistlib, sys
+app = pathlib.Path(sys.argv[1])
+config_path = app/'Contents/Resources/config.json'
+config = json.loads(config_path.read_text())
+config['bridgeTree'] = sys.argv[2]
+config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2))
+with (app/'Contents/Info.plist').open('wb') as f:
+    plistlib.dump({
+      'CFBundleExecutable':'MobileSetup', 'CFBundleIdentifier':'com.unreal.console.mobile-setup',
+      'CFBundleName':'A Console 手机安装助手', 'CFBundleDisplayName':'A Console 手机安装助手',
+      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':'1.0.0', 'CFBundleVersion':'1',
+      'CFBundleIconFile':'Setup',
+      'LSMinimumSystemVersion':'14.0', 'NSHighResolutionCapable':True,
+      'NSHumanReadableCopyright':'A Console',
+    }, f)
+PY
+# A local ad-hoc signature: no personal credentials or profiles are packaged.
+codesign --force --deep --sign - "$app"
+codesign --verify --deep --strict "$app"
+target="$output_dir/A Console 手机安装助手.app"
+rm -rf "$target"
+mv "$app" "$target"
+echo "$target"
