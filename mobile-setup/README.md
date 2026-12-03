@@ -33,3 +33,11 @@ BRIDGE_PATH='/path/to/matching/ACBridge.xcframework' \
 `BRIDGE_PATH` 必须由当前提交的 `ios/bridge` 构建。输出 `mobile-setup/dist/A Console 手机安装助手.app`，本地临时签名。发行给其他 Mac 时应另做 Developer ID 签名与公证。
 
 验证：`python3 -m unittest discover -s mobile-setup -p 'test_*.py'`。手机断开时可用打包后的 `python/bin/python3 backend.py prepare` 验证更新、编译和签名；USB 安装与手机重启需实际设备验收。
+
+## 2026-12-03 验证记录
+
+- 7 项自动化测试通过；Mac 应用启动、窗口显示、内置运行时、DMG 校验通过。
+- 实际通过内置后端获取 `fea05534`、用本机 Xcode 编译并验证开发签名。
+- iPhone 12 / iOS 27.3：USB 检测、读取已开启的开发者模式、安装和安装后应用列表核对通过，手机端为 0.1.1（构建 2）。
+- 尚未在开发者模式关闭的设备上验证显示开关、手动重启及自动继续；这次安装验证也不代表手机端定位回放验收。
+- DMG 为 173 MB，超过 Gitee 单文件 100 MB 限制；Gitee 同步源码分支，安装包未镜像到 Gitee。R2 未同步。

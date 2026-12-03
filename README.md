@@ -10,7 +10,7 @@
 
 新增独立的 **A Console 手机安装助手**，将 USB 设备选择、开发者模式设置引导、手机端最新版源码获取、Xcode 签名和安装放在一个窗口中。连接 iPhone 后点击「准备并安装最新版」，无需通过 Codex 执行命令。开发者模式的重启与手机安全确认仍需手动操作。
 
-使用本机 Xcode / Apple ID 签名；当前更新来源是手机端开发分支 `codex/ios-startup-and-background`。签名到期可重新安装。工具的 Mac 启动、获取更新、编译和签名已验证，USB 真机开启与安装仍待验收。[使用与构建说明](mobile-setup/README.md)。
+使用本机 Xcode / Apple ID 签名；当前更新来源是手机端开发分支 `codex/ios-startup-and-background`。签名到期可重新安装。2026-12-03 已在 iPhone 12 / iOS 27.3 上确认开发者模式、编译签名并安装手机端 0.1.1（构建 2）；开发者模式从关闭到开启的重启引导尚未实测。[使用与构建说明](mobile-setup/README.md)。
 
 - **macOS 2.0.49** · [下载 macOS 安装包（DMG）](https://github.com/Seisen8783/A-Console/releases/download/macos-v2.0.49/A-Console-2.0.49-macOS.dmg)
 - **Windows 0.1.6 测试版（内置 Apple 设备）** · [下载 Windows x64 安装包（EXE）](https://github.com/Seisen8783/A-Console/releases/download/windows-v0.1.6/A-Console-0.1.6-Windows-x64.exe)
