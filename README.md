@@ -8,7 +8,7 @@
 
 ### iPhone 手机端安装助手（macOS）
 
-[下载手机安装助手 1.0.2（DMG）](https://github.com/Seisen8783/A-Console/releases/download/mobile-setup-v1.0.2/A-Console-Mobile-Setup-1.0.2-macOS.dmg)。公开安装包不含个人配对文件、签名私钥或个人 VPN 配置，个人配置需在手机内手动导入。Gitee 同步源码与标签；173 MB 安装包超过单文件限制，未镜像到 Gitee。
+[下载手机安装助手 1.0.4（DMG）](https://github.com/Seisen8783/A-Console/releases/download/mobile-setup-v1.0.4/A-Console-Mobile-Setup-1.0.4-macOS.dmg)。公开安装包不含个人配对文件、签名私钥或个人 VPN 配置，个人配置需在手机内手动导入。Gitee 同步源码与标签；176 MB 安装包超过单文件限制，未镜像到 Gitee。
 
 新增独立的 **A Console 手机安装助手**，将 USB 设备选择、开发者模式设置引导、手机端最新版源码获取、Xcode 签名和安装放在一个窗口中。连接 iPhone 后点击「准备并安装最新版」，无需通过 Codex 执行命令。开发者模式的重启与手机安全确认仍需手动操作。
 

@@ -50,3 +50,5 @@ BRIDGE_PATH='/path/to/matching/ACBridge.xcframework' \
 - 1.0.2：明确指定 macOS 14 编译目标，并用两份本机私密配对记录对公开助手包做内容比对；13,030 个文件检查通过，未发现私密配对密钥或个人签名文件。私密配置另存本机、不进入仓库或安装包。
 
 扳手位于右下角、开口朝左上，外接矩形覆盖图标约四分之一区域。图标支持系统透明与石墨色外观，由 macOS 按当前主题渲染。
+
+[下载公开版 1.0.4](https://github.com/Seisen8783/A-Console/releases/tag/mobile-setup-v1.0.4)。本版 DMG 为 176 MB，超过 Gitee 单文件 100 MB 限制，Gitee 仅同步源码与标签。
