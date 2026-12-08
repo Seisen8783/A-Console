@@ -13,6 +13,12 @@ final class SetupModel: ObservableObject {
     @Published var phones: [Phone] = []
     @Published var selected = ""
     @Published var team = UserDefaults.standard.string(forKey: "team") ?? ""
+    @Published var signingTeams: [String] = []
+    @Published var bundleOverride = ""
+    @Published var lastTeam = ""
+    @Published var signingTeam = ""
+    @Published var signingBundle = ""
+    @Published var signingExpiry = ""
     @Published var busy = false
     @Published var status = "用数据线连接 iPhone，解锁并点「信任此电脑」。"
     @Published var messages: [String] = []
@@ -23,6 +29,19 @@ final class SetupModel: ObservableObject {
     private var generation = UUID()
     let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/A Console Mobile Setup")
 
+    func openXcode() {
+        let path = ProcessInfo.processInfo.environment["DEVELOPER_DIR"]
+            ?? "/Applications/Xcode.app/Contents/Developer"
+        let app = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
+        if NSWorkspace.shared.open(app) {
+            failed = false
+            status = "请在 Xcode → 设置 → Apple 账户登录，再回到助手点击「重新检查签名」。"
+        } else {
+            failed = true
+            status = "无法打开 Xcode，请确认已安装完整的 Xcode。"
+        }
+    }
+
     func run(_ action: String) {
         guard !busy, let resources = Bundle.main.resourceURL else { return }
         UserDefaults.standard.set(team, forKey: "team")
@@ -32,7 +51,7 @@ final class SetupModel: ObservableObject {
         if action != "scan" { messages = [] }
         let task = Process()
         task.executableURL = resources.appendingPathComponent("python/bin/python3")
-        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected, "--team", team]
+        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected, "--team", team, "--bundle-id", bundleOverride]
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "PYTHONHOME")
         environment.removeValue(forKey: "PYTHONPATH")
@@ -95,12 +114,47 @@ final class SetupModel: ObservableObject {
         case "version":
             revision = String((event["commit"] as? String ?? "").prefix(8))
             messages.append("手机端源码版本：\(revision)")
+        case "team-project":
+            if let path = event["path"] as? String,
+               NSWorkspace.shared.open(URL(fileURLWithPath: path)) {
+                status = "在 Xcode 的 Signing & Capabilities 选择 Team，然后回到助手读取团队。"
+            } else {
+                failed = true
+                status = "无法打开签名工程。"
+            }
+        case "project-team":
+            if let selectedTeam = event["team"] as? String {
+                team = selectedTeam
+                status = "已读取 Team ID，继续构建或安装以验证签名。"
+            }
+        case "signing":
+            lastTeam = event["lastTeam"] as? String ?? ""
+            signingTeams = event["candidates"] as? [String] ?? []
+            if let selectedTeam = event["selected"] as? String { team = selectedTeam }
+            let previous = event["previous"] as? [String: Any] ?? [:]
+            signingTeam = previous["team"] as? String ?? ""
+            signingBundle = previous["bundleID"] as? String ?? ""
+            signingExpiry = previous["expires"] as? String ?? ""
+        case "installed":
+            lastTeam = event["team"] as? String ?? lastTeam
         case "built":
-            if let expiry = event["expires"] as? String {
-                messages.append("开发签名有效期至：\(expiry)；过期后可用本工具重新签名安装。")
+            signingTeam = event["team"] as? String ?? ""
+            signingBundle = event["bundleID"] as? String ?? ""
+            signingExpiry = event["expires"] as? String ?? ""
+            if !signingTeam.isEmpty {
+                team = signingTeam
+                UserDefaults.standard.set(team, forKey: "team")
+                bundleOverride = ""
+                if !signingTeams.contains(team) { signingTeams.append(team) }
+                messages.append("Bundle ID：\(signingBundle)\n开发签名有效期至：\(signingExpiry)")
             }
         default: break
         }
+    }
+
+    var teamMayChange: Bool {
+        let selectedTeam = team.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return !lastTeam.isEmpty && !selectedTeam.isEmpty && selectedTeam != lastTeam
     }
 
     func cancel() {
@@ -111,6 +165,33 @@ final class SetupModel: ObservableObject {
 
 struct SetupView: View {
     @StateObject private var model = SetupModel()
+    @State private var confirmInstall = false
+
+    private var signingControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("打开 Xcode 登录") { model.openXcode() }
+            Button("重新检查签名") { model.run("signing") }
+            if !model.signingTeams.isEmpty {
+                Menu("选择本机团队") {
+                    ForEach(model.signingTeams, id: \.self) { team in
+                        Button(team) { model.team = team }
+                    }
+                }
+            }
+            TextField("Team ID", text: $model.team)
+            DisclosureGroup("高级签名设置") {
+                Button("打开签名工程选团队") { model.run("team-project") }
+                Button("读取工程的 Team ID") { model.run("read-project-team") }
+                TextField("自定义 Bundle ID", text: $model.bundleOverride)
+                Text("仅在默认标识冲突或需要恢复已有自定义标识时填写。").font(.caption)
+            }
+            if model.signingTeam == model.team && !model.signingBundle.isEmpty {
+                Text(model.signingBundle + "\n有效期至 " + model.signingExpiry)
+                    .font(.caption).textSelection(.enabled)
+            }
+        }
+        .onChange(of: model.team) { _, _ in model.bundleOverride = "" }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 14) {
@@ -135,7 +216,10 @@ struct SetupView: View {
                     HStack {
                         Button("显示开发者模式开关") { model.run("reveal") }.disabled(model.selected.isEmpty)
                         Spacer()
-                        Button("准备并安装最新版", systemImage: "arrow.down.app") { model.run("install") }
+                        Button("准备并安装最新版", systemImage: "arrow.down.app") {
+                            if model.teamMayChange { confirmInstall = true }
+                            else { model.run("install") }
+                        }
                             .buttonStyle(.borderedProminent).disabled(model.selected.isEmpty)
                     }
                 }.padding(10)
@@ -148,9 +232,7 @@ struct SetupView: View {
             }.frame(minHeight: 42, alignment: .top)
             DisclosureGroup("签名与版本") {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Team ID（留空则从本机手机端签名自动识别）", text: $model.team)
-                    Text("使用本机 Xcode 中的 Apple ID 和证书。首次使用请在 Xcode → Settings → Accounts 登录；免费账号的签名有效期以实际描述文件为准。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    signingControls
                     Text("更新来源：A-Console / codex/ios-startup-and-background（手机端开发版）" + (model.revision.isEmpty ? "" : " · \(model.revision)"))
                         .font(.caption).textSelection(.enabled)
                     Button("检查并构建最新版（暂不安装）") { model.run("prepare") }
@@ -167,7 +249,13 @@ struct SetupView: View {
                 Button("查看详细日志") { NSWorkspace.shared.open(model.cache.appendingPathComponent("latest.log")) }
             }
         }.padding(24).frame(minWidth: 680, minHeight: 650)
-            .task { model.run("scan") }
+            .alert("确认使用当前团队安装", isPresented: $confirmInstall) {
+            Button("取消", role: .cancel) {}
+            Button("安装") { model.run("install") }
+        } message: {
+            Text("如果更换了签名团队，iPhone 上可能出现一个新的 App。原 App 和配置会保留。")
+        }
+        .task { model.run("scan") }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.cancel() }
     }
 }

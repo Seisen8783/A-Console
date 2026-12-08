@@ -43,6 +43,7 @@ def run(args, cwd=None, timeout=1800):
     with (CACHE / "latest.log").open("a") as log:
         log.write("\n$ " + " ".join(map(str, args)) + "\n")
         log.flush()
+        log_offset = log.tell()
         ACTIVE = subprocess.Popen(list(map(str, args)), cwd=cwd, stdout=log,
                                   stderr=subprocess.STDOUT, start_new_session=True)
         try:
@@ -58,7 +59,9 @@ def run(args, cwd=None, timeout=1800):
         finally:
             ACTIVE = None
     if code:
-        tail = (CACHE / "latest.log").read_text(errors="replace")[-2500:]
+        with (CACHE / "latest.log").open("rb") as log:
+            log.seek(log_offset)
+            tail = log.read().decode(errors="replace")[-2500:]
         raise RuntimeError("操作失败。详细原因见日志：\n" + tail)
 
 
@@ -67,11 +70,32 @@ def output(args):
                                    timeout=30).decode()
 
 
-def find_team():
-    """The certificate's common-name suffix is not the provisioning team ID."""
+def read_record(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def write_record(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as pending:
+        temporary = Path(pending.name)
+    try:
+        temporary.write_text(json.dumps(data))
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def legacy_teams():
+    """Local records can identify previous users of the original bundle ID."""
     folders = [Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles",
                Path.home() / "Library/MobileDevice/Provisioning Profiles"]
     teams = set()
+    previous = read_record(CACHE / "build.json")
+    original = CONFIG["bundleID"]
+    if previous.get("bundleID", original) == original:
+        teams.add(previous.get("team", ""))
     for folder in folders:
         for path in folder.glob("*.mobileprovision"):
             try:
@@ -79,13 +103,66 @@ def find_team():
                     ["/usr/bin/security", "cms", "-D", "-i", str(path)],
                     stderr=subprocess.DEVNULL, timeout=10))
                 app_id = profile.get("Entitlements", {}).get("application-identifier", "")
-                if app_id.endswith("." + CONFIG["bundleID"]):
+                if app_id.partition(".")[2] == original:
                     teams.update(profile.get("TeamIdentifier", []))
-            except (subprocess.SubprocessError, ValueError):
+            except (subprocess.SubprocessError, ValueError, plistlib.InvalidFileException):
                 continue
-    if len(teams) == 1:
-        return next(iter(teams))
-    raise RuntimeError("请填写 Xcode 的 Team ID；可在 Xcode → Settings → Accounts 中查看。")
+    return {team for team in teams if re.fullmatch(r"[A-Z0-9]{10}", team)}
+
+
+def team_candidates():
+    saved = read_record(CACHE / "signing-teams.json")
+    return sorted(set(saved) | legacy_teams())
+
+
+def find_team():
+    candidates = team_candidates()
+    if len(candidates) == 1:
+        return candidates[0]
+    raise RuntimeError("请在「签名与版本」选择团队，或登录 Xcode 后填写 Team ID。")
+
+
+def resolve_signing(team, custom_bundle=""):
+    team = team.strip().upper() or find_team()
+    if not re.fullmatch(r"[A-Z0-9]{10}", team):
+        raise RuntimeError("Team ID 应为 10 位字母或数字。")
+    saved = read_record(CACHE / "signing-teams.json")
+    existing = saved.get(team)
+    original = CONFIG["bundleID"]
+    legacy = legacy_teams()
+    custom_bundle = custom_bundle.strip()
+    if existing and custom_bundle and custom_bundle != existing:
+        raise RuntimeError("此团队已经绑定 Bundle ID。请清空自定义值以沿用现有安装。")
+    if custom_bundle and custom_bundle != original and team in legacy:
+        raise RuntimeError("此团队已有原版签名记录，请沿用原版 Bundle ID。")
+    bundle_id = existing or custom_bundle or (original if team in legacy else f"{original}.t{team.lower()}")
+    if not re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", bundle_id):
+        raise RuntimeError("Bundle ID 须为点号分隔的字母、数字或连字符。")
+    if bundle_id == original and legacy and team not in legacy and existing != original:
+        raise RuntimeError("本机已有其他团队的原版签名，请为当前团队使用独立 Bundle ID。")
+    if any(other != team and bundle.casefold() == bundle_id.casefold() for other, bundle in saved.items()):
+        raise RuntimeError("这个 Bundle ID 已绑定到本机的另一个团队。")
+    return team, bundle_id
+
+
+def signing_error(error):
+    details = str(error).lower()
+    reasons = (
+        (("no accounts", "unable to log in", "session has expired", "authentication failed"),
+         "请在 Xcode 的 Apple 账户设置中登录或重新验证，然后重试。"),
+        (("not available", "failed to register bundle identifier", "cannot be registered"),
+         "Xcode 无法注册 Bundle ID。若标识已被占用，请在「签名与版本」设置该团队的自定义 Bundle ID。"),
+        (("not authorized", "permission", "not a member", "no team", "does not have access"),
+         "请核对 Team ID 和该账户的设备与开发签名权限。"),
+        (("no devices", "not registered", "doesn't include the currently selected device"),
+         "请连接并解锁 iPhone，确认该团队能在 Xcode 注册这台设备。"),
+        (("network", "internet", "could not connect", "timed out"),
+         "请检查网络与 Apple 开发者服务后重试。"),
+    )
+    for needles, message in reasons:
+        if any(needle in details for needle in needles):
+            return RuntimeError(message + "\n" + str(error))
+    return error
 
 
 async def connect(udid):
@@ -174,12 +251,18 @@ def latest_source():
     return cache_source, commit
 
 
-def build(team, udid=None):
-    team = team.strip() or find_team()
-    if not re.fullmatch(r"[A-Z0-9]{10}", team):
-        raise RuntimeError("Team ID 应为 10 位大写字母或数字。")
-    if not Path("/Applications/Xcode.app").exists():
-        raise RuntimeError("请先安装并打开 Xcode，在 Settings → Accounts 登录 Apple ID。")
+def generate_project(ios):
+    xcodegen = shutil.which("xcodegen")
+    if not xcodegen:
+        raise RuntimeError("缺少 XcodeGen，请安装后重试（brew install xcodegen）。")
+    run([xcodegen, "generate", "--spec", ios / "project.yml", "--project", ios])
+    return ios / "AConsoleMobile.xcodeproj"
+
+
+def build(team, udid=None, custom_bundle=""):
+    team, bundle_id = resolve_signing(team, custom_bundle)
+    if not (Path(os.environ["DEVELOPER_DIR"]) / "usr/bin/xcodebuild").is_file():
+        raise RuntimeError("请先安装完整的 Xcode，并在设置中登录 Apple 账户。")
     source, commit = latest_source()
     ios = source / "ios"
     bridge_hash = output(["/usr/bin/git", "-C", source, "rev-parse", "HEAD:ios/bridge"]).strip()
@@ -198,56 +281,97 @@ def build(team, udid=None):
         run(["/bin/bash", ios / "bridge/build-xcframework.sh"], cwd=source)
         cached_bridge.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(bridge, cached_bridge)
-    xcodegen = shutil.which("xcodegen")
-    if not xcodegen:
-        raise RuntimeError("缺少 XcodeGen，请安装后重试（brew install xcodegen）。")
-    run([xcodegen, "generate", "--spec", ios / "project.yml", "--project", ios])
+    generate_project(ios)
     progress("正在编译并签名最新版。若 macOS 询问钥匙串权限，请允许 Xcode 使用开发证书。")
     destination = "id=" + udid if udid else "generic/platform=iOS"
-    run(["/usr/bin/xcrun", "xcodebuild", "-project", ios / "AConsoleMobile.xcodeproj",
-         "-scheme", "AConsoleMobile", "-configuration", "Release", "-sdk", "iphoneos",
-         "-destination", destination, "-derivedDataPath", CACHE / "DerivedData",
-         "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration",
-         "DEVELOPMENT_TEAM=" + team, "CODE_SIGN_STYLE=Automatic", "build"])
-    app = CACHE / "DerivedData/Build/Products/Release-iphoneos/A Console Mobile.app"
+    derived = CACHE / "SigningBuilds" / team / bundle_id
+    app = derived / "Build/Products/Release-iphoneos/A Console Mobile.app"
+    if app.exists():
+        shutil.rmtree(app)
+    try:
+        run(["/usr/bin/xcrun", "xcodebuild", "-project", ios / "AConsoleMobile.xcodeproj",
+             "-scheme", "AConsoleMobile", "-configuration", "Release", "-sdk", "iphoneos",
+             "-destination", destination, "-derivedDataPath", derived,
+             "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration",
+             "DEVELOPMENT_TEAM=" + team, "PRODUCT_BUNDLE_IDENTIFIER=" + bundle_id,
+             "CODE_SIGN_STYLE=Automatic", "build"])
+    except RuntimeError as error:
+        raise signing_error(error)
     run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], timeout=30)
     profile = plistlib.loads(subprocess.check_output(
         ["/usr/bin/security", "cms", "-D", "-i", str(app / "embedded.mobileprovision")],
         stderr=subprocess.DEVNULL, timeout=15))
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    entitlements = plistlib.loads(subprocess.check_output(
+        ["/usr/bin/codesign", "-d", "--entitlements", "-", str(app)],
+        stderr=subprocess.DEVNULL, timeout=15))
+    app_identifier = entitlements.get("application-identifier", "")
+    profile_identifier = profile.get("Entitlements", {}).get("application-identifier", "")
+    profile_matches = (profile_identifier == app_identifier
+                       or (profile_identifier.endswith(".*") and app_identifier.startswith(profile_identifier[:-1])))
+    if (info.get("CFBundleIdentifier") != bundle_id
+            or team not in profile.get("TeamIdentifier", [])
+            or entitlements.get("com.apple.developer.team-identifier") != team
+            or app_identifier.partition(".")[2] != bundle_id
+            or not profile_matches):
+        raise RuntimeError("实际签名团队或 Bundle ID 与当前选择不符，已停止安装。")
     from datetime import datetime, timezone
     expiration = profile["ExpirationDate"].replace(tzinfo=timezone.utc)
     if expiration <= datetime.now(timezone.utc):
         raise RuntimeError("签名描述文件已过期，请在 Xcode 登录 Apple ID 后重试。")
     if udid and udid not in profile.get("ProvisionedDevices", []) and not profile.get("ProvisionsAllDevices"):
         raise RuntimeError("当前签名未包含这台 iPhone，请在 Xcode 注册此设备后重试。")
-    metadata = {"commit": commit, "expires": expiration.isoformat(), "team": team}
-    (CACHE / "build.json").write_text(json.dumps(metadata))
+    metadata = {"commit": commit, "expires": expiration.isoformat(), "team": team,
+                "bundleID": bundle_id, "version": info.get("CFBundleShortVersionString"),
+                "build": info.get("CFBundleVersion")}
+    teams_path = CACHE / "signing-teams.json"
+    teams = read_record(teams_path)
+    teams[team] = bundle_id
+    write_record(teams_path, teams)
+    write_record(CACHE / "build.json", metadata)
     emit("built", **metadata)
-    return app
+    return app, metadata
 
 
-def install(app, udid):
+def installed_apps(udid):
+    with tempfile.TemporaryDirectory() as temp:
+        result = Path(temp) / "apps.json"
+        run(["/usr/bin/xcrun", "devicectl", "device", "info", "apps", "--device", udid,
+             "--json-output", result, "--timeout", "30"], timeout=40)
+        return json.loads(result.read_text())["result"]["apps"]
+
+
+def install(app, udid, metadata):
     # Recheck the actual target after a lengthy build; never substitute another phone.
     if not asyncio.run(developer(udid)):
         raise RuntimeError("这台 iPhone 的开发者模式未开启，请开启后重试。")
     progress("正在安装到所选 iPhone，请保持数据线连接并解锁…")
     run(["/usr/bin/xcrun", "devicectl", "device", "install", "app", "--device", udid,
          "--timeout", "180", app], timeout=210)
-    with tempfile.TemporaryDirectory() as temp:
-        result = Path(temp) / "apps.json"
-        run(["/usr/bin/xcrun", "devicectl", "device", "info", "apps", "--device", udid,
-             "--json-output", result, "--timeout", "30"], timeout=40)
-        apps = json.loads(result.read_text()).get("result", {}).get("apps", [])
-        if not any(item.get("bundleIdentifier") == CONFIG["bundleID"] for item in apps):
-            raise RuntimeError("安装命令完成，但未能在设备应用列表确认手机端，请查看日志。")
+    bundle_id = metadata["bundleID"]
+    for item in installed_apps(udid):
+        if item.get("bundleIdentifier") != bundle_id:
+            continue
+        checks = (("bundleShortVersion", "version"), ("bundleVersion", "build"))
+        if all(item.get(key) is None or metadata[field] is None
+               or str(item[key]) == str(metadata[field]) for key, field in checks):
+            break
+    else:
+        raise RuntimeError("安装命令完成，但设备列表未确认本次构建的 App 与版本。")
+    installations_path = CACHE / "installations.json"
+    installations = read_record(installations_path)
+    installations.setdefault(udid, {})[metadata["team"]] = bundle_id
+    write_record(installations_path, installations)
+    emit("installed", team=metadata["team"], bundleID=bundle_id)
     progress("安装已完成并确认。请在 iPhone 打开 A Console Mobile；若提示未受信任，在「设置 → 通用 → VPN 与设备管理」中信任开发者。")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["scan", "reveal", "prepare", "install"])
+    parser.add_argument("action", choices=["scan", "signing", "team-project", "read-project-team", "reveal", "prepare", "install"])
     parser.add_argument("--device", default="")
     parser.add_argument("--team", default="")
+    parser.add_argument("--bundle-id", default="")
     args = parser.parse_args()
     os.umask(0o077)
     CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -263,17 +387,45 @@ def main():
                 raise RuntimeError("另一个安装任务正在进行，请先等待它完成。")
             if args.action in ("reveal", "install") and not args.device:
                 raise RuntimeError("请先选择通过 USB 连接的 iPhone。")
-            if args.action == "scan":
-                asyncio.run(scan())
+            if args.action in ("scan", "signing"):
+                candidates = team_candidates()
+                previous = read_record(CACHE / "build.json")
+                selected = args.team.strip().upper()
+                preferred = selected or (candidates[0] if len(candidates) == 1 else "")
+                emit("signing", candidates=candidates, selected=preferred,
+                     lastTeam=previous.get("team", ""),
+                     previous=previous if previous.get("team") == preferred else {})
+                if args.action == "scan":
+                    asyncio.run(scan())
+                else:
+                    progress("选择签名团队，或在 Xcode 登录后填写 Team ID。签名结果以实际构建为准。")
+            elif args.action == "team-project":
+                source, _ = latest_source()
+                emit("team-project", path=str(generate_project(source / "ios")))
+            elif args.action == "read-project-team":
+                project = CACHE / "source/ios/AConsoleMobile.xcodeproj"
+                if not project.is_dir():
+                    raise RuntimeError("请先打开签名工程，并在 Xcode 的 Signing & Capabilities 中选择团队。")
+                settings = json.loads(output([
+                    "/usr/bin/xcrun", "xcodebuild", "-project", project,
+                    "-target", "AConsoleMobile", "-configuration", "Release",
+                    "-sdk", "iphoneos", "-showBuildSettings", "-json"
+                ]))
+                team = next((entry["buildSettings"].get("DEVELOPMENT_TEAM", "")
+                             for entry in settings if entry.get("target") == "AConsoleMobile"), "")
+                if not re.fullmatch(r"[A-Z0-9]{10}", team):
+                    raise RuntimeError("还未读取到 Team ID，请在签名工程中选择团队后重试。")
+                emit("project-team", team=team)
             elif args.action == "reveal":
                 enabled = asyncio.run(developer(args.device, reveal=True))
                 progress("开发者模式已开启。" if enabled else "已显示开发者模式开关。请在 iPhone「设置 → 隐私与安全性 → 开发者模式」开启，重启后确认。")
             else:
+                team, _ = resolve_signing(args.team, args.bundle_id)
                 if args.action == "install":
                     asyncio.run(wait_developer(args.device))
-                app = build(args.team, args.device if args.action == "install" else None)
+                app, metadata = build(team, args.device if args.action == "install" else None, args.bundle_id)
                 if args.action == "install":
-                    install(app, args.device)
+                    install(app, args.device, metadata)
                 else:
                     progress("最新版已编译并通过签名检查。连接 iPhone 后点击安装。")
             emit("done", success=True)

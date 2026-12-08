@@ -21,7 +21,7 @@ class BackendTests(unittest.TestCase):
             (profiles / "test.mobileprovision").touch()
             profile = plistlib.dumps({"TeamIdentifier": ["TEAM000001"], "Entitlements": {
                 "application-identifier": "TEAM000001.com.unreal.console.mobile"}})
-            with patch.object(Path, "home", return_value=home), patch.object(backend.subprocess, "check_output", return_value=profile):
+            with patch.object(Path, "home", return_value=home), patch.object(backend, "CACHE", home), patch.object(backend.subprocess, "check_output", return_value=profile):
                 self.assertEqual(backend.find_team(), "TEAM000001")
 
     def test_unrelated_profile_does_not_select_team(self):
@@ -32,9 +32,43 @@ class BackendTests(unittest.TestCase):
             (profiles / "other.mobileprovision").touch()
             profile = plistlib.dumps({"TeamIdentifier": ["OTHER00000"], "Entitlements": {
                 "application-identifier": "OTHER00000.com.example.other"}})
-            with patch.object(Path, "home", return_value=home), patch.object(backend.subprocess, "check_output", return_value=profile):
+            with patch.object(Path, "home", return_value=home), patch.object(backend, "CACHE", home), patch.object(backend.subprocess, "check_output", return_value=profile):
                 with self.assertRaisesRegex(RuntimeError, "Team ID"):
                     backend.find_team()
+
+    def test_legacy_and_new_team_resolve_to_stable_distinct_ids(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(backend, "CACHE", Path(tmp)), \
+                patch.object(backend, "legacy_teams", return_value={"TEAM000001"}):
+            legacy = backend.CONFIG["bundleID"]
+            self.assertEqual(backend.resolve_signing("TEAM000001"), ("TEAM000001", legacy))
+            self.assertEqual(backend.resolve_signing("team000002"), ("TEAM000002", legacy + ".tteam000002"))
+            with self.assertRaisesRegex(RuntimeError, "独立 Bundle ID"):
+                backend.resolve_signing("TEAM000002", legacy)
+
+    def test_saved_custom_bundle_is_reused_and_cannot_be_reassigned(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(backend, "CACHE", Path(tmp)), \
+                patch.object(backend, "legacy_teams", return_value=set()):
+            custom = "com.example.my-mobile"
+            backend.write_record(backend.CACHE / "signing-teams.json", {"TEAM000001": custom})
+            self.assertEqual(backend.resolve_signing("TEAM000001"), ("TEAM000001", custom))
+            with self.assertRaisesRegex(RuntimeError, "已经绑定"):
+                backend.resolve_signing("TEAM000001", "com.example.other")
+            with self.assertRaisesRegex(RuntimeError, "另一个团队"):
+                backend.resolve_signing("TEAM000002", custom)
+
+    def test_install_rejects_wrong_version_and_records_right_bundle(self):
+        metadata = {"team": "TEAM000002", "bundleID": "com.example.app", "version": "0.1.1", "build": "2"}
+        device_app = {"bundleIdentifier": metadata["bundleID"], "bundleShortVersion": "0.1.1", "bundleVersion": "1"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(backend, "CACHE", Path(tmp)), \
+                patch.object(backend, "developer", new=AsyncMock(return_value=True)), patch.object(backend, "run"), \
+                patch.object(backend, "installed_apps", return_value=[device_app]):
+            installations = backend.CACHE / "installations.json"
+            with self.assertRaisesRegex(RuntimeError, "未确认"):
+                backend.install(Path("App.app"), "phone", metadata)
+            self.assertFalse(installations.exists())
+            device_app["bundleVersion"] = "2"
+            backend.install(Path("App.app"), "phone", metadata)
+            self.assertEqual(backend.read_record(installations), {"phone": {"TEAM000002": "com.example.app"}})
 
     def test_failed_update_preserves_cache_and_never_builds_stale_source(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -77,7 +111,10 @@ class BackendTests(unittest.TestCase):
     def test_install_does_not_proceed_when_target_mode_is_off(self):
         with patch.object(backend, "developer", new=AsyncMock(return_value=False)) as status, patch.object(backend, "run") as run:
             with self.assertRaisesRegex(RuntimeError, "未开启"):
-                backend.install(Path("App.app"), "selected-udid")
+                backend.install(Path("App.app"), "selected-udid", {
+                    "team": "TEAM000001", "bundleID": "com.unreal.console.mobile.tteam000001",
+                    "version": "0.1.1", "build": "2",
+                })
             status.assert_awaited_once_with("selected-udid")
             run.assert_not_called()
 
@@ -87,8 +124,11 @@ class BackendTests(unittest.TestCase):
                 if "--json-output" in args:
                     args[args.index("--json-output") + 1].write_text(json.dumps({"result": {"apps": []}}))
             with patch.object(backend, "run", side_effect=fake_run):
-                with self.assertRaisesRegex(RuntimeError, "未能在设备应用列表确认"):
-                    backend.install(Path("App.app"), "selected-udid")
+                with self.assertRaisesRegex(RuntimeError, "设备列表未确认"):
+                    backend.install(Path("App.app"), "selected-udid", {
+                    "team": "TEAM000001", "bundleID": "com.unreal.console.mobile.tteam000001",
+                    "version": "0.1.1", "build": "2",
+                })
 
 
 if __name__ == "__main__":
