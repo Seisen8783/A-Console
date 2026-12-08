@@ -303,7 +303,7 @@ def build(team, udid=None, custom_bundle=""):
         stderr=subprocess.DEVNULL, timeout=15))
     info = plistlib.loads((app / "Info.plist").read_bytes())
     entitlements = plistlib.loads(subprocess.check_output(
-        ["/usr/bin/codesign", "-d", "--entitlements", "-", str(app)],
+        ["/usr/bin/codesign", "-d", "--entitlements", ":-", str(app)],
         stderr=subprocess.DEVNULL, timeout=15))
     app_identifier = entitlements.get("application-identifier", "")
     profile_identifier = profile.get("Entitlements", {}).get("application-identifier", "")
