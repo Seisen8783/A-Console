@@ -1,5 +1,11 @@
 # A Console 手机安装助手
 
+
+## Xcode 账户与签名团队
+
+初次使用时，在「签名与版本」点击「打开 Xcode 登录」，在 Xcode 的 Apple 账户设置里完成登录。连接 iPhone 后点击安装，助手会按设备与本机有效的开发证书、签名描述文件自动匹配团队。也可以点击「重新检查签名」查看匹配结果。
+
+如果手机已经安装 A Console，助手会优先沿用其签名团队和 Bundle ID。需更新描述文件时由 Xcode 自动处理。如果本机缺少能匹配已有安装的签名，助手提示在 Xcode 登录对应的 Apple 账户。
 1.0.4 更新安装助手图标：在原 A Console 图标右下角增加纯黑扳手，开口朝左上方。图标由 `make_icon.swift` 按原图标绘制代码生成；`build-app.sh` 会生成完整尺寸的 macOS 图标。该公开版不包含本地私用版的配对导入功能和个人配置。
 
 Mac 上的独立窗口，将 iPhone 开发者模式引导、手机端更新、开发签名和安装放在一起。装好后双击应用即可操作，无需 Codex 或终端。
@@ -21,7 +27,7 @@ Mac 上的独立窗口，将 iPhone 开发者模式引导、手机端更新、�
 ## 本机条件
 
 - macOS 14+；安装并打开过 `/Applications/Xcode.app`，接受 Xcode 协议，在 Settings → Accounts 登录 Apple ID。
-- 本机具备 Apple Development 签名证书。工具从手机端的 provisioning profile 识别真实 Team ID；多个团队时可在界面填写。
+- 本机具备 Apple Development 签名证书。如果没有现成的描述文件，助手会在能确认团队时交给 Xcode 生成。
 - 手机端签名过期后，用此工具重新安装。有效期按实际签名描述文件显示，不保证永久有效。
 - 自带 Python / pymobiledevice3、XcodeGen 和当前版本桥接库。未来桥接源码变化时，需要本机 Rust 工具链和 iOS 编译目标，工具会重新编译。
 - 后台需要访问 GitHub 或 Gitee 取得源码。更新分支在随应用打包的 `config.json` 中明确指定；这是当前手机端开发版，不代表已发布稳定版。

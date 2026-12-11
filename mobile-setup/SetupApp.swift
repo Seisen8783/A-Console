@@ -12,7 +12,10 @@ struct Phone: Identifiable {
 final class SetupModel: ObservableObject {
     @Published var phones: [Phone] = []
     @Published var selected = ""
-    @Published var team = UserDefaults.standard.string(forKey: "team") ?? ""
+    @Published var signingTeams: [String] = []
+    @Published var signingTeam = ""
+    @Published var signingBundle = ""
+    @Published var signingExpiry = ""
     @Published var busy = false
     @Published var status = "用数据线连接 iPhone，解锁并点「信任此电脑」。"
     @Published var messages: [String] = []
@@ -23,16 +26,29 @@ final class SetupModel: ObservableObject {
     private var generation = UUID()
     let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/A Console Mobile Setup")
 
+    func openXcode() {
+        let path = ProcessInfo.processInfo.environment["DEVELOPER_DIR"]
+            ?? "/Applications/Xcode.app/Contents/Developer"
+        let app = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
+        if NSWorkspace.shared.open(app) {
+            failed = false
+            status = "请在 Xcode → 设置 → Apple 账户登录，再回到助手点击「重新检查签名」。"
+        } else {
+            failed = true
+            status = "无法打开 Xcode，请确认已安装完整的 Xcode。"
+        }
+    }
+
     func run(_ action: String) {
         guard !busy, let resources = Bundle.main.resourceURL else { return }
-        UserDefaults.standard.set(team, forKey: "team")
         busy = true
         failed = false
         status = action == "scan" ? "正在检测 USB 设备…" : "正在准备…"
         if action != "scan" { messages = [] }
+        if ["signing", "install", "prepare"].contains(action) { clearSigning() }
         let task = Process()
         task.executableURL = resources.appendingPathComponent("python/bin/python3")
-        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected, "--team", team]
+        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected]
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "PYTHONHOME")
         environment.removeValue(forKey: "PYTHONPATH")
@@ -95,12 +111,21 @@ final class SetupModel: ObservableObject {
         case "version":
             revision = String((event["commit"] as? String ?? "").prefix(8))
             messages.append("手机端源码版本：\(revision)")
-        case "built":
-            if let expiry = event["expires"] as? String {
-                messages.append("开发签名有效期至：\(expiry)；过期后可用本工具重新签名安装。")
+        case "signing", "built":
+            signingTeam = event["team"] as? String ?? ""
+            signingBundle = event["bundleID"] as? String ?? ""
+            signingExpiry = event["expires"] as? String ?? ""
+            if type == "built" {
+                messages.append("开发签名有效期至：\(signingExpiry)")
             }
         default: break
         }
+    }
+
+    func clearSigning() {
+        signingTeam = ""
+        signingBundle = ""
+        signingExpiry = ""
     }
 
     func cancel() {
@@ -111,6 +136,21 @@ final class SetupModel: ObservableObject {
 
 struct SetupView: View {
     @StateObject private var model = SetupModel()
+
+    private var signingControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("打开 Xcode 登录") { model.openXcode() }
+            Button("重新检查签名") { model.run("signing") }
+            Text("安装时会根据所选 iPhone 自动匹配签名。").font(.caption)
+            if !model.signingTeam.isEmpty {
+                Text("团队 " + model.signingTeam + "\n" + model.signingBundle)
+                    .font(.caption).textSelection(.enabled)
+                if !model.signingExpiry.isEmpty {
+                    Text("有效期至 " + model.signingExpiry).font(.caption).textSelection(.enabled)
+                }
+            }
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 14) {
@@ -135,7 +175,9 @@ struct SetupView: View {
                     HStack {
                         Button("显示开发者模式开关") { model.run("reveal") }.disabled(model.selected.isEmpty)
                         Spacer()
-                        Button("准备并安装最新版", systemImage: "arrow.down.app") { model.run("install") }
+                        Button("准备并安装最新版", systemImage: "arrow.down.app") {
+                            model.run("install")
+                        }
                             .buttonStyle(.borderedProminent).disabled(model.selected.isEmpty)
                     }
                 }.padding(10)
@@ -148,9 +190,7 @@ struct SetupView: View {
             }.frame(minHeight: 42, alignment: .top)
             DisclosureGroup("签名与版本") {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Team ID（留空则从本机手机端签名自动识别）", text: $model.team)
-                    Text("使用本机 Xcode 中的 Apple ID 和证书。首次使用请在 Xcode → Settings → Accounts 登录；免费账号的签名有效期以实际描述文件为准。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    signingControls
                     Text("更新来源：A-Console / codex/ios-startup-and-background（手机端开发版）" + (model.revision.isEmpty ? "" : " · \(model.revision)"))
                         .font(.caption).textSelection(.enabled)
                     Button("检查并构建最新版（暂不安装）") { model.run("prepare") }
@@ -167,8 +207,9 @@ struct SetupView: View {
                 Button("查看详细日志") { NSWorkspace.shared.open(model.cache.appendingPathComponent("latest.log")) }
             }
         }.padding(24).frame(minWidth: 680, minHeight: 650)
-            .task { model.run("scan") }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.cancel() }
+        .onChange(of: model.selected) { _, _ in model.clearSigning() }
+        .task { model.run("scan") }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.cancel() }
     }
 }
 
