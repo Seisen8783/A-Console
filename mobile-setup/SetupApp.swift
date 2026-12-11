@@ -12,10 +12,7 @@ struct Phone: Identifiable {
 final class SetupModel: ObservableObject {
     @Published var phones: [Phone] = []
     @Published var selected = ""
-    @Published var team = UserDefaults.standard.string(forKey: "team") ?? ""
     @Published var signingTeams: [String] = []
-    @Published var bundleOverride = ""
-    @Published var lastTeam = ""
     @Published var signingTeam = ""
     @Published var signingBundle = ""
     @Published var signingExpiry = ""
@@ -44,14 +41,14 @@ final class SetupModel: ObservableObject {
 
     func run(_ action: String) {
         guard !busy, let resources = Bundle.main.resourceURL else { return }
-        UserDefaults.standard.set(team, forKey: "team")
         busy = true
         failed = false
         status = action == "scan" ? "正在检测 USB 设备…" : "正在准备…"
         if action != "scan" { messages = [] }
+        if ["signing", "install", "prepare"].contains(action) { clearSigning() }
         let task = Process()
         task.executableURL = resources.appendingPathComponent("python/bin/python3")
-        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected, "--team", team, "--bundle-id", bundleOverride]
+        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected]
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "PYTHONHOME")
         environment.removeValue(forKey: "PYTHONPATH")
@@ -114,47 +111,21 @@ final class SetupModel: ObservableObject {
         case "version":
             revision = String((event["commit"] as? String ?? "").prefix(8))
             messages.append("手机端源码版本：\(revision)")
-        case "team-project":
-            if let path = event["path"] as? String,
-               NSWorkspace.shared.open(URL(fileURLWithPath: path)) {
-                status = "在 Xcode 的 Signing & Capabilities 选择 Team，然后回到助手读取团队。"
-            } else {
-                failed = true
-                status = "无法打开签名工程。"
-            }
-        case "project-team":
-            if let selectedTeam = event["team"] as? String {
-                team = selectedTeam
-                status = "已读取 Team ID，继续构建或安装以验证签名。"
-            }
-        case "signing":
-            lastTeam = event["lastTeam"] as? String ?? ""
-            signingTeams = event["candidates"] as? [String] ?? []
-            if let selectedTeam = event["selected"] as? String { team = selectedTeam }
-            let previous = event["previous"] as? [String: Any] ?? [:]
-            signingTeam = previous["team"] as? String ?? ""
-            signingBundle = previous["bundleID"] as? String ?? ""
-            signingExpiry = previous["expires"] as? String ?? ""
-        case "installed":
-            lastTeam = event["team"] as? String ?? lastTeam
-        case "built":
+        case "signing", "built":
             signingTeam = event["team"] as? String ?? ""
             signingBundle = event["bundleID"] as? String ?? ""
             signingExpiry = event["expires"] as? String ?? ""
-            if !signingTeam.isEmpty {
-                team = signingTeam
-                UserDefaults.standard.set(team, forKey: "team")
-                bundleOverride = ""
-                if !signingTeams.contains(team) { signingTeams.append(team) }
-                messages.append("Bundle ID：\(signingBundle)\n开发签名有效期至：\(signingExpiry)")
+            if type == "built" {
+                messages.append("开发签名有效期至：\(signingExpiry)")
             }
         default: break
         }
     }
 
-    var teamMayChange: Bool {
-        let selectedTeam = team.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        return !lastTeam.isEmpty && !selectedTeam.isEmpty && selectedTeam != lastTeam
+    func clearSigning() {
+        signingTeam = ""
+        signingBundle = ""
+        signingExpiry = ""
     }
 
     func cancel() {
@@ -165,32 +136,20 @@ final class SetupModel: ObservableObject {
 
 struct SetupView: View {
     @StateObject private var model = SetupModel()
-    @State private var confirmInstall = false
 
     private var signingControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button("打开 Xcode 登录") { model.openXcode() }
             Button("重新检查签名") { model.run("signing") }
-            if !model.signingTeams.isEmpty {
-                Menu("选择本机团队") {
-                    ForEach(model.signingTeams, id: \.self) { team in
-                        Button(team) { model.team = team }
-                    }
+            Text("安装时会根据所选 iPhone 自动匹配签名。").font(.caption)
+            if !model.signingTeam.isEmpty {
+                Text("团队 " + model.signingTeam + "\n" + model.signingBundle)
+                    .font(.caption).textSelection(.enabled)
+                if !model.signingExpiry.isEmpty {
+                    Text("有效期至 " + model.signingExpiry).font(.caption).textSelection(.enabled)
                 }
             }
-            TextField("Team ID", text: $model.team)
-            DisclosureGroup("高级签名设置") {
-                Button("打开签名工程选团队") { model.run("team-project") }
-                Button("读取工程的 Team ID") { model.run("read-project-team") }
-                TextField("自定义 Bundle ID", text: $model.bundleOverride)
-                Text("仅在默认标识冲突或需要恢复已有自定义标识时填写。").font(.caption)
-            }
-            if model.signingTeam == model.team && !model.signingBundle.isEmpty {
-                Text(model.signingBundle + "\n有效期至 " + model.signingExpiry)
-                    .font(.caption).textSelection(.enabled)
-            }
         }
-        .onChange(of: model.team) { _, _ in model.bundleOverride = "" }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -217,8 +176,7 @@ struct SetupView: View {
                         Button("显示开发者模式开关") { model.run("reveal") }.disabled(model.selected.isEmpty)
                         Spacer()
                         Button("准备并安装最新版", systemImage: "arrow.down.app") {
-                            if model.teamMayChange { confirmInstall = true }
-                            else { model.run("install") }
+                            model.run("install")
                         }
                             .buttonStyle(.borderedProminent).disabled(model.selected.isEmpty)
                     }
@@ -249,14 +207,9 @@ struct SetupView: View {
                 Button("查看详细日志") { NSWorkspace.shared.open(model.cache.appendingPathComponent("latest.log")) }
             }
         }.padding(24).frame(minWidth: 680, minHeight: 650)
-            .alert("确认使用当前团队安装", isPresented: $confirmInstall) {
-            Button("取消", role: .cancel) {}
-            Button("安装") { model.run("install") }
-        } message: {
-            Text("如果更换了签名团队，iPhone 上可能出现一个新的 App。原 App 和配置会保留。")
-        }
+        .onChange(of: model.selected) { _, _ in model.clearSigning() }
         .task { model.run("scan") }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.cancel() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.cancel() }
     }
 }
 

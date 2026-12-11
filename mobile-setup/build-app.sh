@@ -48,7 +48,7 @@ with (app/'Contents/Info.plist').open('wb') as f:
     plistlib.dump({
       'CFBundleExecutable':'MobileSetup', 'CFBundleIdentifier':'com.unreal.console.mobile-setup',
       'CFBundleName':'A Console 手机安装助手', 'CFBundleDisplayName':'A Console 手机安装助手',
-      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':config['setupVersion'], 'CFBundleVersion':'9',
+      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':config['setupVersion'], 'CFBundleVersion':'10',
       'CFBundleIconFile':'Setup',
       'LSMinimumSystemVersion':'14.0', 'NSHighResolutionCapable':True,
       'NSHumanReadableCopyright':'A Console',

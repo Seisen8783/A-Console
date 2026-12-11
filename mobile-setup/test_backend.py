@@ -1,4 +1,6 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -10,6 +12,63 @@ from unittest.mock import AsyncMock, MagicMock, patch
 spec = importlib.util.spec_from_file_location("backend", Path(__file__).with_name("backend.py"))
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
+
+
+class AutomaticSigningTests(unittest.TestCase):
+    def setUp(self):
+        cache = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(backend, "CACHE", Path(cache)))
+        self.original = backend.CONFIG["bundleID"]
+        self.certificate = b"available signing certificate"
+        self.enterContext(patch.object(backend, "local_development_identities", return_value={
+            hashlib.sha1(self.certificate).hexdigest().upper(),
+        }))
+
+    def profile(self, team, bundle, devices, days=7, certificate=None):
+        return {
+            "UUID": team + "-profile", "TeamIdentifier": [team], "Platform": ["iOS"],
+            "DeveloperCertificates": [certificate or self.certificate],
+            "ProvisionedDevices": devices,
+            "ExpirationDate": datetime.now(timezone.utc) + timedelta(days=days),
+            "Entitlements": {"application-identifier": f"{team}.{bundle}",
+                             "com.apple.developer.team-identifier": team, "get-task-allow": True},
+        }
+
+    def test_device_match_wins_over_saved_team_and_previous_build(self):
+        old, current = "TEAM000001", "TEAM000002"
+        alternate = self.original + ".dev.team000002"
+        backend.write_record(backend.CACHE / "signing-teams.json", {old: self.original})
+        backend.write_record(backend.CACHE / "build.json", {"team": old, "bundleID": self.original})
+        profiles = [self.profile(old, self.original, ["other-phone"]),
+                    self.profile(current, alternate, ["TARGET-PHONE"])]
+        with patch.object(backend, "provisioning_profiles", return_value=profiles):
+            choice = backend.automatic_signing("target-phone", [alternate])
+        self.assertEqual(choice[:2], (current, alternate))
+        self.assertTrue(choice.expires)
+
+    def test_installed_bundle_is_renewed_instead_of_creating_a_second_app(self):
+        old, current = "TEAM000001", "TEAM000002"
+        profiles = [self.profile(old, self.original, ["phone"], days=-1),
+                    self.profile(current, self.original + ".tteam000002", ["phone"])]
+        with patch.object(backend, "provisioning_profiles", return_value=profiles):
+            choice = backend.automatic_signing("phone", [self.original])
+        self.assertEqual(choice, backend.SigningChoice(old, self.original))
+
+    def test_wrong_key_or_known_owner_cannot_replace_existing_app(self):
+        old, current = "TEAM000001", "TEAM000002"
+        backend.write_record(backend.CACHE / "installations.json", {"phone": {old: self.original}})
+        profiles = [self.profile(old, self.original, ["phone"], certificate=b"other key"),
+                    self.profile(current, self.original, ["phone"])]
+        with patch.object(backend, "provisioning_profiles", return_value=profiles):
+            with self.assertRaisesRegex(RuntimeError, "已有的 A Console"):
+                backend.automatic_signing("phone", [self.original])
+
+    def test_can_use_the_only_development_team_to_sign_a_new_device(self):
+        team = "TEAM000001"
+        with patch.object(backend, "provisioning_profiles", return_value=[]), \
+                patch.object(backend, "certificate_teams", return_value={team}):
+            choice = backend.automatic_signing("new-phone")
+        self.assertEqual(choice, backend.SigningChoice(team, self.original + ".tteam000001"))
 
 
 class BackendTests(unittest.TestCase):
