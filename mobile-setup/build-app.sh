@@ -5,6 +5,7 @@ repo_dir=$(cd "$setup_dir/.." && pwd)
 output_dir="${OUTPUT_DIR:-$setup_dir/dist}"
 python_runtime="${PYTHON_RUNTIME:-/Applications/A Console.app/Contents/Resources/python}"
 bridge_path="${BRIDGE_PATH:-$repo_dir/ios/bridge/build/ACBridge.xcframework}"
+bridge_metadata_repo="${BRIDGE_METADATA_REPO:-$repo_dir}"
 xcodegen_path=$(command -v xcodegen)
 if [ ! -x "$python_runtime/bin/python3" ] || [ ! -d "$bridge_path" ]; then
     echo 'Set PYTHON_RUNTIME to a standalone Python with pymobiledevice3 and BRIDGE_PATH to the matching ACBridge.xcframework.' >&2
@@ -34,8 +35,12 @@ cp "$xcodegen_license" "$app/Contents/Resources/licenses/XcodeGen-MIT.txt"
 ditto "$python_runtime" "$app/Contents/Resources/python"
 ditto "$bridge_path" "$app/Contents/Resources/ACBridge.xcframework"
 cp "$xcodegen_path" "$app/Contents/Resources/bin/xcodegen"
-bridge_tree=$(git -C "$repo_dir" rev-parse HEAD:ios/bridge)
-source_commit=$(git -C "$repo_dir" rev-parse HEAD)
+pairing_target="$repo_dir/ios/bridge/target"
+MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release --bin ac_bridge_cli \
+    --manifest-path "$repo_dir/ios/bridge/Cargo.toml" --target-dir "$pairing_target"
+cp "$pairing_target/release/ac_bridge_cli" "$app/Contents/Resources/bin/ac_bridge_cli"
+bridge_tree=$(git -C "$bridge_metadata_repo" rev-parse HEAD:ios/bridge)
+source_commit=$(git -C "$bridge_metadata_repo" rev-parse HEAD)
 python3 - "$app" "$bridge_tree" "$source_commit" <<'PY'
 import json, pathlib, plistlib, sys
 app = pathlib.Path(sys.argv[1])
@@ -48,7 +53,7 @@ with (app/'Contents/Info.plist').open('wb') as f:
     plistlib.dump({
       'CFBundleExecutable':'MobileSetup', 'CFBundleIdentifier':'com.unreal.console.mobile-setup',
       'CFBundleName':'A Console 手机安装助手', 'CFBundleDisplayName':'A Console 手机安装助手',
-      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':config['setupVersion'], 'CFBundleVersion':'10',
+      'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':config['setupVersion'], 'CFBundleVersion':'12',
       'CFBundleIconFile':'Setup',
       'LSMinimumSystemVersion':'14.0', 'NSHighResolutionCapable':True,
       'NSHumanReadableCopyright':'A Console',

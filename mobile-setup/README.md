@@ -6,7 +6,7 @@
 初次使用时，在「签名与版本」点击「打开 Xcode 登录」，在 Xcode 的 Apple 账户设置里完成登录。连接 iPhone 后点击安装，助手会按设备与本机有效的开发证书、签名描述文件自动匹配团队。也可以点击「重新检查签名」查看匹配结果。
 
 如果手机已经安装 A Console，助手会优先沿用其签名团队和 Bundle ID。需更新描述文件时由 Xcode 自动处理。如果本机缺少能匹配已有安装的签名，助手提示在 Xcode 登录对应的 Apple 账户。
-1.0.4 更新安装助手图标：在原 A Console 图标右下角增加纯黑扳手，开口朝左上方。图标由 `make_icon.swift` 按原图标绘制代码生成；`build-app.sh` 会生成完整尺寸的 macOS 图标。该公开版不包含本地私用版的配对导入功能和个人配置。
+1.0.4 更新安装助手图标：在原 A Console 图标右下角增加纯黑扳手，开口朝左上方。图标由 `make_icon.swift` 按原图标绘制代码生成；`build-app.sh` 会生成完整尺寸的 macOS 图标。
 
 Mac 上的独立窗口，将 iPhone 开发者模式引导、手机端更新、开发签名和安装放在一起。装好后双击应用即可操作，无需 Codex 或终端。
 
@@ -18,11 +18,19 @@ Mac 上的独立窗口，将 iPhone 开发者模式引导、手机端更新、�
 4. 工具从 GitHub 获取 `codex/ios-startup-and-background` 分支最新源码；失败时尝试 Gitee 的同名分支。界面显示实际提交号。双端都失败则停止，不会把旧缓存称为最新版。
 5. 自动编译、用本机 Apple 开发签名安装，并查询手机应用列表确认安装。若出现开发者信任提示，在「设置 → 通用 → VPN 与设备管理」完成。
 
-开发者模式的重启与手机确认需要手动完成。这个工具不配置手机端 VPN、配对文件或定位任务，不会自动开始定位。
+开发者模式的重启与手机确认需要手动完成。在手机端设置中导入 VPN 配置。
+
+## 导出配对文件
+
+通过 USB 连接并解锁 iPhone，信任这台 Mac。选中要配对的 iPhone，点击「导出配对文件」，选择保存位置。iOS 26.4 及以上生成 Remote Pairing 文件，早期版本导出 USB 配对记录。如果手机显示配对提示，请在手机上确认。生成的 `.mobiledevicepairing` 文件可在对应 iPhone 的 A Console 设置中导入，请妥善保管。
+
+## 导入配对文件
+
+在助手中选中已安装 A Console 的 iPhone，点击「导入配对文件」，选择为这台手机生成的 `.mobiledevicepairing` 或 `.plist`。助手通过 USB 传输文件并回读校验。传输完成后，结束当前回放并重新打开手机上的 A Console，App 会自动将凭证存入钥匙串。
 
 ## 个人配置
 
-仓库和公开安装包不携带任何用户的配对文件、VPN 个人配置或手机 App 数据。安装操作只传入已签名的 App 路径，不传入配置文件。个人文件需单独保存在本机，在手机端手动导入。覆盖安装可能保留手机内原有数据和钥匙串，安装后仍能看到旧配置不代表安装包内置了该配置。开发签名所需的本机证书和描述文件也不会随 Mac 安装助手打包。
+仓库和公开安装包不携带任何用户的配对文件、VPN 个人配置或手机 App 数据。安装操作只传入已签名的 App 路径，不传入配置文件。配对文件可通过安装助手或手机端设置导入。覆盖安装可能保留手机内原有数据和钥匙串，安装后仍能看到旧配置不代表安装包内置了该配置。开发签名所需的本机证书和描述文件也不会随 Mac 安装助手打包。
 
 ## 本机条件
 
@@ -42,7 +50,7 @@ BRIDGE_PATH='/path/to/matching/ACBridge.xcframework' \
 ./mobile-setup/build-app.sh
 ```
 
-`BRIDGE_PATH` 必须由当前提交的 `ios/bridge` 构建。输出 `mobile-setup/dist/A Console 手机安装助手.app`，本地临时签名。发行给其他 Mac 时应另做 Developer ID 签名与公证。
+`BRIDGE_PATH` 对应的 iOS 桥接库默认来自当前检出版本的 `ios/bridge`。如果你使用另一检出版本构建的桥接库，请通过 `BRIDGE_METADATA_REPO` 指定其源码目录。构建 Mac 安装助手时，Cargo 会编译并打包 Remote Pairing 工具。输出 `mobile-setup/dist/A Console 手机安装助手.app`，本地临时签名。发行给其他 Mac 时应另做 Developer ID 签名与公证。
 
 验证：`python3 -m unittest discover -s mobile-setup -p 'test_*.py'`。手机断开时可用打包后的 `python/bin/python3 backend.py prepare` 验证更新、编译和签名；USB 安装与手机重启需实际设备验收。
 

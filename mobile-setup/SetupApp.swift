@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct Phone: Identifiable {
     let id: String
@@ -39,7 +40,32 @@ final class SetupModel: ObservableObject {
         }
     }
 
-    func run(_ action: String) {
+    func exportPairing() {
+        guard !busy, let phone = phones.first(where: { $0.id == selected }) else { return }
+        let name = phone.name.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "_")
+        let panel = NSSavePanel()
+        panel.title = "导出配对文件"
+        panel.prompt = "导出"
+        panel.message = "文件包含「\(phone.name)」的配对凭证，请妥善保管。"
+        panel.nameFieldStringValue = "\(name)-\(phone.id.suffix(5)).mobiledevicepairing"
+        panel.allowedContentTypes = [UTType(filenameExtension: "mobiledevicepairing") ?? .data]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url, selected == phone.id else { return }
+        run("export-pairing", arguments: ["--output", url.path])
+    }
+
+    func importPairing() {
+        guard !busy, let phone = phones.first(where: { $0.id == selected }) else { return }
+        let panel = NSOpenPanel()
+        panel.title = "导入配对文件"
+        panel.prompt = "传入 iPhone"
+        panel.message = "请选择为「\(phone.name)」生成的配对文件。重新打开手机上的 A Console 后生效。"
+        panel.allowedContentTypes = [UTType(filenameExtension: "mobiledevicepairing"), .propertyList].compactMap { $0 }
+        guard panel.runModal() == .OK, let url = panel.url, selected == phone.id else { return }
+        run("import-pairing", arguments: ["--pairing-file", url.path])
+    }
+
+    func run(_ action: String, arguments: [String] = []) {
         guard !busy, let resources = Bundle.main.resourceURL else { return }
         busy = true
         failed = false
@@ -48,7 +74,7 @@ final class SetupModel: ObservableObject {
         if ["signing", "install", "prepare"].contains(action) { clearSigning() }
         let task = Process()
         task.executableURL = resources.appendingPathComponent("python/bin/python3")
-        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected]
+        task.arguments = ["-u", resources.appendingPathComponent("backend.py").path, action, "--device", selected] + arguments
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "PYTHONHOME")
         environment.removeValue(forKey: "PYTHONPATH")
@@ -180,6 +206,10 @@ struct SetupView: View {
                         }
                             .buttonStyle(.borderedProminent).disabled(model.selected.isEmpty)
                     }
+                    HStack {
+                        Button("导入配对文件", systemImage: "square.and.arrow.down") { model.importPairing() }
+                        Button("导出配对文件", systemImage: "square.and.arrow.up") { model.exportPairing() }
+                    }.disabled(model.selected.isEmpty)
                 }.padding(10)
             }.disabled(model.busy)
             HStack(alignment: .top, spacing: 10) {
@@ -202,7 +232,6 @@ struct SetupView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }.background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
             HStack {
-                Text("安装包不包含个人配置；配对文件与 VPN 请在手机内手动导入。").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("查看详细日志") { NSWorkspace.shared.open(model.cache.appendingPathComponent("latest.log")) }
             }

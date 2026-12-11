@@ -26,7 +26,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage:");
-        eprintln!("  ac_bridge_cli pair-remote <USB-udid> <new-output.mobiledevicepairing>");
+        eprintln!("  ac_bridge_cli pair-remote <USB-udid> <new-output.mobiledevicepairing> [pairing-identity]");
         eprintln!("  ac_bridge_cli usb [udid] [set <lat> <lon> | clear | info]");
         eprintln!("  ac_bridge_cli tcp <ip> <pairing.plist> [set <lat> <lon> | clear | info]");
         std::process::exit(2);
@@ -35,15 +35,22 @@ fn main() {
     if args[1] == "pair-remote" {
         let udid = args.get(2).expect("pair-remote requires USB UDID and output path");
         let output = std::path::PathBuf::from(args.get(3).expect("missing output path"));
+        let identity = args.get(4).map_or("A Console Mobile", String::as_str);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            use idevice::{IdeviceService, remote_pairing::{RemotePairingLockdownService, RpPairingFile}, usbmuxd::{UsbmuxdAddr, UsbmuxdConnection}};
+            use idevice::{
+                IdeviceService,
+                remote_pairing::{RemotePairingLockdownService, RpPairingFile},
+                usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
+            };
             let mut mux = UsbmuxdConnection::default().await.expect("usbmuxd");
-            let device = mux.get_devices().await.expect("devices").into_iter().find(|d| d.udid == *udid).expect("USB device not found");
+            let device = mux.get_devices().await.expect("devices").into_iter()
+                .find(|d| d.connection_type == Connection::Usb && d.udid.eq_ignore_ascii_case(udid))
+                .expect("USB device not found");
             let provider = device.to_provider(UsbmuxdAddr::default(), "a-console-remote-pair");
             let service = RemotePairingLockdownService::connect(&provider).await.expect("remote pairing USB service");
             let mut client = service.into_client("A Console Mobile").expect("remote client");
-            let mut pairing = RpPairingFile::generate("A Console Mobile");
+            let mut pairing = RpPairingFile::generate(identity);
             eprintln!("Confirm the remote pairing request on your iPhone if prompted.");
             tokio::time::timeout(std::time::Duration::from_secs(120), client.connect(&mut pairing, || async { "000000".into() })).await.expect("pairing timed out").expect("remote pairing failed");
             use std::io::Write;
