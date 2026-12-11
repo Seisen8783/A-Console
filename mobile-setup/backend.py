@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import uuid
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent
@@ -306,6 +307,50 @@ async def developer(udid, reveal=False):
         await client.close()
 
 
+async def export_pairing(udid, destination):
+    if destination is None or destination.suffix.lower() != ".mobiledevicepairing":
+        raise RuntimeError("请选择以 .mobiledevicepairing 结尾的保存位置。")
+
+    progress("正在连接所选 iPhone。请保持手机解锁，并在提示时信任这台 Mac。")
+    try:
+        client = await connect(udid)
+    except Exception:
+        raise RuntimeError("无法连接所选 iPhone。请检查数据线、解锁手机并信任这台 Mac。") from None
+
+    try:
+        if client.all_values.get("DeviceClass") != "iPhone":
+            raise RuntimeError("所选设备不是 iPhone。")
+        version = re.fullmatch(r"(\d+)(?:\.(\d+))?(?:\.\d+)*", client.product_version)
+        if version is None:
+            raise RuntimeError("无法识别所选 iPhone 的系统版本。")
+        # Newer versions use Remote Pairing for A Console Mobile's on-device connection.
+        remote = (int(version[1]), int(version[2] or 0)) >= (26, 4)
+        record = client.pair_record
+    finally:
+        await client.close()
+
+    with tempfile.TemporaryDirectory(prefix=".aconsole-pairing-", dir=destination.parent) as directory:
+        pending = Path(directory) / "device.mobiledevicepairing"
+        if remote:
+            helper = ROOT / "bin/ac_bridge_cli"
+            if not helper.is_file():
+                raise RuntimeError("安装助手缺少 Remote Pairing 工具，请重新安装助手。")
+            progress("正在生成 Remote Pairing 文件。请保持 USB 连接，并在 iPhone 上确认配对提示。")
+            try:
+                run([helper, "pair-remote", udid, pending, uuid.uuid4().hex], timeout=130)
+            except RuntimeError:
+                raise RuntimeError("Remote Pairing 未完成。请保持 iPhone 解锁，确认配对提示后重试。详细原因见日志。") from None
+        else:
+            required = ("HostID", "SystemBUID", "HostCertificate", "HostPrivateKey", "RootCertificate", "DeviceCertificate")
+            if not record or not all(record.get(key) for key in required):
+                raise RuntimeError("USB 配对记录不完整，请确认 iPhone 已信任这台 Mac。")
+            pending.write_bytes(plistlib.dumps(record))
+        pending.chmod(0o600)
+        pending.replace(destination)
+
+    progress("已导出所选 iPhone 的配对文件。可以在这台 iPhone 的 A Console 设置中导入。")
+
+
 async def wait_developer(udid):
     if await developer(udid, reveal=True):
         progress("开发者模式已开启。")
@@ -476,10 +521,11 @@ def install(app, udid, metadata):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["scan", "signing", "team-project", "read-project-team", "reveal", "prepare", "install"])
+    parser.add_argument("action", choices=["scan", "signing", "team-project", "read-project-team", "reveal", "prepare", "install", "export-pairing"])
     parser.add_argument("--device", default="")
     parser.add_argument("--team", default="")
     parser.add_argument("--bundle-id", default="")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -493,10 +539,12 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError("另一个安装任务正在进行，请先等待它完成。")
-            if args.action in ("reveal", "install") and not args.device:
+            if args.action in ("reveal", "install", "export-pairing") and not args.device.strip():
                 raise RuntimeError("请先选择通过 USB 连接的 iPhone。")
             if args.action == "scan":
                 asyncio.run(scan())
+            elif args.action == "export-pairing":
+                asyncio.run(export_pairing(args.device, args.output))
             elif args.action == "signing":
                 choice = automatic_signing(args.device)
                 emit("signing", team=choice.team, bundleID=choice.bundle_id, expires=choice.expires)

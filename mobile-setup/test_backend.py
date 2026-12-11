@@ -14,6 +14,68 @@ backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
 
 
+class PairingExportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_record_is_saved_for_selected_device_with_private_permissions(self):
+        client = MagicMock(product_version="26.3.1")
+        client.all_values = {"DeviceClass": "iPhone"}
+        client.pair_record = {
+            "HostID": "example",
+            "SystemBUID": "example",
+            "HostCertificate": b"test",
+            "HostPrivateKey": b"test",
+            "RootCertificate": b"test",
+            "DeviceCertificate": b"test",
+        }
+        client.close = AsyncMock()
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(backend, "connect", new=AsyncMock(return_value=client)) as connect, \
+                patch.object(backend, "progress"), patch.object(backend, "run") as run:
+            destination = Path(tmp) / "iPhone.mobiledevicepairing"
+            await backend.export_pairing("selected-phone", destination)
+            self.assertEqual(plistlib.loads(destination.read_bytes()), client.pair_record)
+            self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+            connect.assert_awaited_once_with("selected-phone")
+            client.close.assert_awaited_once()
+            run.assert_not_called()
+
+    async def test_remote_export_uses_selected_device_and_preserves_previous_file_on_failure(self):
+        client = MagicMock(product_version="26.4")
+        client.all_values = {"DeviceClass": "iPhone"}
+        client.close = AsyncMock()
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(backend, "ROOT", Path(tmp)), \
+                patch.object(backend, "connect", new=AsyncMock(return_value=client)), \
+                patch.object(backend, "progress"):
+            helper = Path(tmp) / "bin/ac_bridge_cli"
+            helper.parent.mkdir()
+            helper.touch()
+            destination = Path(tmp) / "iPhone.mobiledevicepairing"
+            destination.write_bytes(b"previous backup")
+
+            def failed_remote(args, timeout):
+                args[3].write_bytes(b"unfinished")
+                raise RuntimeError("pairing failed")
+
+            with patch.object(backend, "run", side_effect=failed_remote):
+                with self.assertRaisesRegex(RuntimeError, "Remote Pairing 未完成"):
+                    await backend.export_pairing("selected-phone", destination)
+            self.assertEqual(destination.read_bytes(), b"previous backup")
+            self.assertEqual(list(Path(tmp).glob(".aconsole-pairing-*")), [])
+
+            def successful_remote(args, timeout):
+                executable, action, udid, output, identity = args
+                self.assertEqual((executable, action, udid), (helper, "pair-remote", "selected-phone"))
+                self.assertEqual(len(identity), 32)
+                self.assertNotEqual(output, destination)
+                args[3].write_bytes(b"new pairing")
+
+            with patch.object(backend, "run", side_effect=successful_remote):
+                await backend.export_pairing("selected-phone", destination)
+            self.assertEqual(destination.read_bytes(), b"new pairing")
+            self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(list(Path(tmp).glob(".aconsole-pairing-*")), [])
+
+
 class AutomaticSigningTests(unittest.TestCase):
     def setUp(self):
         cache = self.enterContext(tempfile.TemporaryDirectory())
