@@ -76,6 +76,30 @@ class PairingExportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(Path(tmp).glob(".aconsole-pairing-*")), [])
 
 
+class PairingImportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_import_validates_the_selected_file_and_forwards_it_to_the_selected_phone(self):
+        record = {key: "test-fixture" for key in (
+            "HostID", "SystemBUID", "HostCertificate", "HostPrivateKey", "RootCertificate", "DeviceCertificate"
+        )}
+        data = plistlib.dumps(record, fmt=plistlib.FMT_BINARY)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(backend, "transfer_pairing", new=AsyncMock()) as transfer:
+            path = Path(tmp) / "iPhone.plist"
+            path.write_bytes(data)
+            await backend.import_pairing("selected-phone", path, "TEAM000001")
+            transfer.assert_awaited_once_with("selected-phone", data, "TEAM000001")
+
+    async def test_invalid_file_never_starts_a_device_transfer(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(backend, "transfer_pairing", new=AsyncMock()) as transfer:
+            path = Path(tmp) / "iPhone.mobiledevicepairing"
+            path.write_bytes(plistlib.dumps({"private_key": b"invalid-test-key"}))
+            with self.assertRaisesRegex(RuntimeError, "校验失败") as error:
+                await backend.import_pairing("selected-phone", path)
+            self.assertNotIn("invalid-test-key", str(error.exception))
+            transfer.assert_not_awaited()
+
+
 class AutomaticSigningTests(unittest.TestCase):
     def setUp(self):
         cache = self.enterContext(tempfile.TemporaryDirectory())

@@ -54,6 +54,17 @@ final class SetupModel: ObservableObject {
         run("export-pairing", arguments: ["--output", url.path])
     }
 
+    func importPairing() {
+        guard !busy, let phone = phones.first(where: { $0.id == selected }) else { return }
+        let panel = NSOpenPanel()
+        panel.title = "导入配对文件"
+        panel.prompt = "传入 iPhone"
+        panel.message = "请选择为「\(phone.name)」生成的配对文件。重新打开手机上的 A Console 后生效。"
+        panel.allowedContentTypes = [UTType(filenameExtension: "mobiledevicepairing"), .propertyList].compactMap { $0 }
+        guard panel.runModal() == .OK, let url = panel.url, selected == phone.id else { return }
+        run("import-pairing", arguments: ["--pairing-file", url.path])
+    }
+
     func run(_ action: String, arguments: [String] = []) {
         guard !busy, let resources = Bundle.main.resourceURL else { return }
         busy = true
@@ -189,15 +200,16 @@ struct SetupView: View {
                         .font(.callout).foregroundStyle(.secondary).lineSpacing(5)
                     HStack {
                         Button("显示开发者模式开关") { model.run("reveal") }.disabled(model.selected.isEmpty)
-                        Button("导出配对文件", systemImage: "key.horizontal") {
-                            model.exportPairing()
-                        }.disabled(model.selected.isEmpty)
                         Spacer()
                         Button("准备并安装最新版", systemImage: "arrow.down.app") {
                             model.run("install")
                         }
                             .buttonStyle(.borderedProminent).disabled(model.selected.isEmpty)
                     }
+                    HStack {
+                        Button("导入配对文件", systemImage: "square.and.arrow.down") { model.importPairing() }
+                        Button("导出配对文件", systemImage: "square.and.arrow.up") { model.exportPairing() }
+                    }.disabled(model.selected.isEmpty)
                 }.padding(10)
             }.disabled(model.busy)
             HStack(alignment: .top, spacing: 10) {
@@ -220,7 +232,6 @@ struct SetupView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }.background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
             HStack {
-                Text("在手机的 A Console 设置中导入配对文件。").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("查看详细日志") { NSWorkspace.shared.open(model.cache.appendingPathComponent("latest.log")) }
             }

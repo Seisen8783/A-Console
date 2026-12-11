@@ -519,13 +519,109 @@ def install(app, udid, metadata):
     progress("安装已完成并确认。请在 iPhone 打开 A Console Mobile；若提示未受信任，在「设置 → 通用 → VPN 与设备管理」中信任开发者。")
 
 
+def load_pairing_file(path):
+    if not path:
+        raise RuntimeError("请先选择配对文件。")
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise RuntimeError("找不到所选配对文件，请重新选择。")
+    limit = 1024 * 1024
+    try:
+        with path.open("rb") as source:
+            data = source.read(limit + 1)
+    except OSError:
+        raise RuntimeError("无法读取所选配对文件，请检查文件访问权限。") from None
+    if not data or len(data) > limit:
+        raise RuntimeError("配对文件大小异常，已停止导入。")
+    try:
+        record = plistlib.loads(data)
+        if not isinstance(record, dict):
+            raise ValueError()
+        if "private_key" in record or "public_key" in record:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            private = Ed25519PrivateKey.from_private_bytes(record["private_key"])
+            identifier = record.get("identifier")
+            if (private.public_key().public_bytes_raw() != record["public_key"]
+                    or not isinstance(identifier, str) or not identifier.strip()):
+                raise ValueError()
+        else:
+            required = ("HostID", "SystemBUID", "HostCertificate", "HostPrivateKey", "RootCertificate", "DeviceCertificate")
+            if not all(isinstance(record.get(key), (str, bytes)) and record[key] for key in required):
+                raise ValueError()
+    except Exception:
+        raise RuntimeError("配对文件格式或密钥校验失败，请选择有效的配对文件。") from None
+    return data
+
+
+async def stage_pairing(afc, data):
+    destination = "/Documents/device.mobiledevicepairing"
+    if await afc.exists(destination):
+        if await afc.get_file_contents(destination) == data:
+            return
+        raise RuntimeError("手机里已有另一份待导入的配对文件。请先打开手机上的 A Console 处理。")
+    staged = "/Documents/.pairing-import-" + uuid.uuid4().hex
+    try:
+        await afc.set_file_contents(staged, data)
+        if await afc.get_file_contents(staged) != data:
+            raise RuntimeError("手机文件回读校验失败，未完成导入。")
+        await afc.rename(staged, destination)
+    finally:
+        if await afc.exists(staged):
+            await afc.rm_single(staged)
+
+
+def pairing_bundle(udid, team):
+    known = read_record(CACHE / "installations.json").get(udid, {})
+    original = CONFIG["bundleID"]
+    eligible = {original, *known.values(), *read_record(CACHE / "signing-teams.json").values()}
+    present = {bundle for app in installed_apps(udid) if (bundle := app.get("bundleIdentifier"))
+               and (bundle in eligible or bundle.startswith(original + "."))}
+    team = team.strip().upper()
+    if team in known:
+        bundle_id = known[team]
+        if bundle_id in present:
+            return bundle_id
+        raise RuntimeError("手机上未找到所选团队的 App，请先安装。")
+    if len(present) == 1 and not team:
+        return next(iter(present))
+    if present == {original} and team in legacy_teams():
+        return original
+    if present and not team:
+        try:
+            choice = automatic_signing(udid, present)
+        except RuntimeError:
+            pass
+        else:
+            if choice.bundle_id in present:
+                return choice.bundle_id
+    raise RuntimeError("无法确定配对文件的目标 App。请先为所选 iPhone 安装 A Console。")
+
+
+async def transfer_pairing(udid, data, team):
+    from pymobiledevice3.services.house_arrest import HouseArrestService
+    progress("正在将配对文件传入所选 iPhone，请保持手机解锁和 USB 连接。")
+    bundle_id = pairing_bundle(udid, team)
+    client = await connect(udid)
+    try:
+        async with await HouseArrestService.create(client, bundle_id, documents_only=False) as afc:
+            await asyncio.wait_for(stage_pairing(afc, data), timeout=40)
+    finally:
+        await client.close()
+    progress("配对文件已传入并通过回读校验。请结束当前回放，完全退出并重新打开手机上的 A Console，App 会自动导入配对文件。")
+
+
+async def import_pairing(udid, path, team=""):
+    await transfer_pairing(udid, load_pairing_file(path), team)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["scan", "signing", "team-project", "read-project-team", "reveal", "prepare", "install", "export-pairing"])
+    parser.add_argument("action", choices=["scan", "signing", "team-project", "read-project-team", "reveal", "prepare", "install", "export-pairing", "import-pairing"])
     parser.add_argument("--device", default="")
     parser.add_argument("--team", default="")
     parser.add_argument("--bundle-id", default="")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--pairing-file", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -539,12 +635,14 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError("另一个安装任务正在进行，请先等待它完成。")
-            if args.action in ("reveal", "install", "export-pairing") and not args.device.strip():
+            if args.action in ("reveal", "install", "export-pairing", "import-pairing") and not args.device.strip():
                 raise RuntimeError("请先选择通过 USB 连接的 iPhone。")
             if args.action == "scan":
                 asyncio.run(scan())
             elif args.action == "export-pairing":
                 asyncio.run(export_pairing(args.device, args.output))
+            elif args.action == "import-pairing":
+                asyncio.run(asyncio.wait_for(import_pairing(args.device, args.pairing_file, args.team), timeout=90))
             elif args.action == "signing":
                 choice = automatic_signing(args.device)
                 emit("signing", team=choice.team, bundleID=choice.bundle_id, expires=choice.expires)
